@@ -45,6 +45,25 @@ struct VocabValidationReport {
   std::vector<RejectedRecord> rejected_records;
 };
 
+struct RejectedMorphologyRecord {
+  std::string morph_id;
+  std::string base_form;
+  std::string inflected_form;
+  std::string language;
+  std::string reason;
+};
+
+struct MorphologyValidationReport {
+  std::uint32_t total_input{0};
+  std::uint32_t accepted{0};
+  std::uint32_t rejected{0};
+  std::uint32_t duplicates_removed{0};
+  std::uint32_t broken_references{0};
+  std::uint32_t circular_references{0};
+  std::uint32_t normalized_count{0};
+  std::vector<RejectedMorphologyRecord> rejected_records;
+};
+
 struct PipelineReport {
   std::uint32_t raw_records{0};
   std::uint32_t cleaned_records{0};
@@ -63,7 +82,13 @@ struct PipelineReport {
   std::uint32_t vocab_hinglish{0};
   std::uint32_t vocab_senses{0};
   std::uint32_t vocab_lookup_keys{0};
+  std::uint32_t morphology_english{0};
+  std::uint32_t morphology_hindi{0};
+  std::uint32_t morphology_hinglish{0};
+  std::uint32_t morphology_irregulars{0};
+  std::uint32_t morphology_lookup_keys{0};
   std::vector<RejectedRecord> rejected_vocab_details;
+  std::vector<RejectedMorphologyRecord> rejected_morphology_details;
 };
 
 class DatasetImporter {
@@ -76,6 +101,9 @@ class DatasetImporter {
 
   [[nodiscard]] static core::Result<std::vector<database::LexicalRecord>>
   ImportVocabularyTsvFile(const std::filesystem::path& tsv_path);
+
+  [[nodiscard]] static core::Result<std::vector<database::MorphologyRecord>>
+  ImportMorphologyJsonlFile(const std::filesystem::path& jsonl_path);
 
   [[nodiscard]] static core::Result<std::vector<database::CharacterRecord>>
   GenerateUnicodeBaselineCharacters();
@@ -91,6 +119,10 @@ class DatasetValidator {
   [[nodiscard]] static core::Status ValidateGrammarAndSemantics(const SourceBundle& bundle);
   [[nodiscard]] static VocabValidationReport ValidateAndCleanVocabulary(
       std::vector<database::LexicalRecord>& records,
+      const std::vector<database::ProvenanceRecord>& provenance);
+  [[nodiscard]] static MorphologyValidationReport ValidateAndCleanMorphology(
+      std::vector<database::MorphologyRecord>& records,
+      const std::vector<database::LexicalRecord>& vocabulary,
       const std::vector<database::ProvenanceRecord>& provenance);
 };
 
@@ -111,6 +143,57 @@ class DatasetPipeline {
       const std::filesystem::path& source_root,
       const std::filesystem::path& conversational_root,
       const std::string& tx_id = "TX-VOCAB-BATCH");
+
+  [[nodiscard]] static core::Result<MorphologyValidationReport> IncrementalImportMorphology(
+      const std::filesystem::path& source_root,
+      const std::filesystem::path& conversational_root,
+      const std::vector<database::MorphologyRecord>& new_records,
+      const std::string& tx_id = "TX-MORPH-INC");
+
+  [[nodiscard]] static core::Result<MorphologyValidationReport> ImportMorphologyBatch(
+      const std::filesystem::path& jsonl_path,
+      const std::filesystem::path& source_root,
+      const std::filesystem::path& conversational_root,
+      const std::string& tx_id = "TX-MORPH-BATCH");
+};
+
+class MorphologyImporter {
+ public:
+  [[nodiscard]] static core::Result<std::vector<database::MorphologyRecord>> ImportJsonl(
+      const std::filesystem::path& jsonl_path) {
+    return DatasetImporter::ImportMorphologyJsonlFile(jsonl_path);
+  }
+};
+
+class MorphologyValidator {
+ public:
+  [[nodiscard]] static MorphologyValidationReport Validate(
+      std::vector<database::MorphologyRecord>& records,
+      const std::vector<database::LexicalRecord>& vocabulary,
+      const std::vector<database::ProvenanceRecord>& provenance) {
+    return DatasetValidator::ValidateAndCleanMorphology(records, vocabulary, provenance);
+  }
+};
+
+class MorphologyPipeline {
+ public:
+  [[nodiscard]] static core::Result<MorphologyValidationReport> IncrementalImport(
+      const std::filesystem::path& source_root,
+      const std::filesystem::path& conversational_root,
+      const std::vector<database::MorphologyRecord>& new_records,
+      const std::string& tx_id = "TX-MORPH-INC") {
+    return DatasetPipeline::IncrementalImportMorphology(
+        source_root, conversational_root, new_records, tx_id);
+  }
+
+  [[nodiscard]] static core::Result<MorphologyValidationReport> ImportBatch(
+      const std::filesystem::path& jsonl_path,
+      const std::filesystem::path& source_root,
+      const std::filesystem::path& conversational_root,
+      const std::string& tx_id = "TX-MORPH-BATCH") {
+    return DatasetPipeline::ImportMorphologyBatch(
+        jsonl_path, source_root, conversational_root, tx_id);
+  }
 };
 
 }  // namespace friday::dataset_pipeline

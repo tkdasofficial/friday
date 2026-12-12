@@ -266,6 +266,151 @@ core::Result<WrittenFileMeta> BuildVocabLookupIndexMeta(
   return core::Result<WrittenFileMeta>::Ok(std::move(meta));
 }
 
+void AppendMorphologyFileQueue(const std::vector<database::MorphologyRecord>& morphology,
+                               std::vector<WrittenFileMeta>& file_queue) {
+  const std::vector<std::pair<std::string, std::string>> files = {
+      {"MORPHOLOGY/roots.hbin", "root"},
+      {"MORPHOLOGY/prefixes.hbin", "prefix"},
+      {"MORPHOLOGY/suffixes.hbin", "suffix"},
+      {"MORPHOLOGY/inflections.hbin", "inflection"},
+      {"MORPHOLOGY/derivations.hbin", "derivation"},
+      {"MORPHOLOGY/compounds.hbin", "compound"},
+      {"MORPHOLOGY/word_formation.hbin", "word_formation"},
+      {"MORPHOLOGY/conjugations.hbin", "conjugation"},
+      {"MORPHOLOGY/declensions.hbin", "declension"},
+  };
+  for (const auto& [rel, type] : files) {
+    WrittenFileMeta m{rel, "MORPHOLOGY", DbFileType::DbMorphology, {}, {}};
+    for (const auto& r : morphology) {
+      if (r.morph_type == type) {
+        auto enc = HbinDatabaseCodec::EncodeMorphology(r);
+        if (enc.ok()) {
+          m.blocks.push_back(std::move(enc.value));
+          m.idx_specs.push_back({r.morph_id, "MORPHOLOGY", r.morph_type, r.language,
+                                 static_cast<std::uint16_t>(DbBlockType::MorphemeEntry),
+                                 true});
+        }
+      }
+    }
+    if (!m.blocks.empty()) file_queue.push_back(std::move(m));
+  }
+}
+
+core::Result<WrittenFileMeta> BuildMorphologyLookupIndexMeta(
+    const std::vector<database::MorphologyRecord>& morphology,
+    std::uint32_t& out_key_count) {
+  struct Bucket {
+    std::string lookup_key;
+    std::string match_kind;
+    std::string language;
+    std::vector<std::string> morph_ids;
+  };
+  std::unordered_map<std::string, Bucket> buckets;
+  buckets.reserve(morphology.size() * 6U);
+
+  auto add_key = [&](const std::string& raw_key, const std::string& kind,
+                     const std::string& lang, const std::string& morph_id) {
+    if (raw_key.empty() || morph_id.empty()) return;
+    const std::string lowered = tokenizer::UnicodeProcessor::ToLowerAscii(
+        tokenizer::UnicodeProcessor::Normalize(raw_key).normalized_text);
+    if (lowered.empty()) return;
+    const std::string bkey = kind + "\x1F" + lowered;
+    auto& b = buckets[bkey];
+    if (b.lookup_key.empty()) {
+      b.lookup_key = lowered;
+      b.match_kind = kind;
+      b.language = lang;
+    }
+    if (std::find(b.morph_ids.begin(), b.morph_ids.end(), morph_id) == b.morph_ids.end()) {
+      b.morph_ids.push_back(morph_id);
+    }
+  };
+
+  auto split_slash_tokens = [](const std::string& s) {
+    std::vector<std::string> out;
+    std::size_t start = 0;
+    while (start <= s.size()) {
+      const auto pos = s.find('/', start);
+      std::string tok = (pos == std::string::npos) ? s.substr(start) : s.substr(start, pos - start);
+      while (!tok.empty() && tok.front() == ' ') tok.erase(0, 1);
+      while (!tok.empty() && tok.back() == ' ') tok.pop_back();
+      if (!tok.empty()) out.push_back(std::move(tok));
+      if (pos == std::string::npos) break;
+      start = pos + 1;
+    }
+    return out;
+  };
+
+  for (const auto& r : morphology) {
+    const std::string& infl = !r.inflected_form.empty() ? r.inflected_form : r.transformed_form;
+    const std::string& lem = !r.lemma.empty() ? r.lemma : r.base_form;
+    add_key(infl, "inflected", r.language, r.morph_id);
+    if (infl.find('/') != std::string::npos) {
+      for (const auto& part : split_slash_tokens(infl)) {
+        add_key(part, "inflected", r.language, r.morph_id);
+      }
+    }
+    add_key(r.normalized_form, "inflected", r.language, r.morph_id);
+    add_key(lem, "lemma", r.language, r.morph_id);
+    if (!r.base_form.empty() && r.base_form != lem) {
+      add_key(r.base_form, "lemma", r.language, r.morph_id);
+    }
+    add_key(r.root_word, "root", r.language, r.morph_id);
+    add_key(r.stem, "stem", r.language, r.morph_id);
+
+    if (!r.romanized_form.empty()) {
+      add_key(r.romanized_form, "romanized", r.language, r.morph_id);
+      add_key(tokenizer::UnicodeProcessor::NormalizeHinglishVariant(r.romanized_form),
+              "variant", r.language, r.morph_id);
+    }
+    if (r.language == "hinglish") {
+      add_key(tokenizer::UnicodeProcessor::NormalizeHinglishVariant(infl),
+              "variant", r.language, r.morph_id);
+      add_key(tokenizer::UnicodeProcessor::NormalizeHinglishVariant(lem),
+              "lemma", r.language, r.morph_id);
+    }
+    for (const auto& alt : r.alternate_spellings) {
+      add_key(alt, "variant", r.language, r.morph_id);
+      add_key(tokenizer::UnicodeProcessor::NormalizeHinglishVariant(alt),
+              "variant", r.language, r.morph_id);
+    }
+    if (!r.base_word_id.empty()) {
+      add_key(r.base_word_id, "word_id", r.language, r.morph_id);
+    }
+    for (const auto& wid : r.related_word_ids) {
+      add_key(wid, "word_id", r.language, r.morph_id);
+    }
+    if (!r.pos.empty()) {
+      add_key(r.pos, "pos", r.language, r.morph_id);
+    }
+    if (r.is_irregular) {
+      add_key("irregular", "irregular", r.language, r.morph_id);
+    }
+  }
+
+  WrittenFileMeta meta{"INDEX/morphology_lookup_index.hbin", "INDEX", DbFileType::DbIndex, {}, {}};
+  std::vector<std::string> keys;
+  keys.reserve(buckets.size());
+  for (const auto& [k, _] : buckets) keys.push_back(k);
+  std::sort(keys.begin(), keys.end());
+
+  for (const auto& k : keys) {
+    const auto& b = buckets[k];
+    database::MorphLookupEntry entry{};
+    entry.lookup_key = b.lookup_key;
+    entry.match_kind = b.match_kind;
+    entry.language = b.language;
+    entry.morph_ids = b.morph_ids;
+    auto enc = HbinDatabaseCodec::EncodeMorphLookupEntry(entry);
+    if (!enc.ok()) {
+      return core::Result<WrittenFileMeta>::Error(enc.status.code, enc.status.message);
+    }
+    meta.blocks.push_back(std::move(enc.value));
+  }
+  out_key_count = static_cast<std::uint32_t>(meta.blocks.size());
+  return core::Result<WrittenFileMeta>::Ok(std::move(meta));
+}
+
 }  // namespace
 
 core::Result<PipelineReport> DatasetPipeline::RunFullPipeline(
@@ -286,12 +431,18 @@ core::Result<PipelineReport> DatasetPipeline::RunFullPipeline(
       bundle.multilingual.size() + bundle.pragmatics.size() + bundle.response_knowledge.size() +
       bundle.corpus_samples.size());
 
-  // Stage 2: Comprehensive Vocabulary Validation & Deduplication + Provenance Verification
+  // Stage 2: Comprehensive Vocabulary & Morphology Validation, Deduplication + Provenance Verification
   const auto vocab_report =
       DatasetValidator::ValidateAndCleanVocabulary(bundle.vocabulary, bundle.provenance);
   report.rejected_records += vocab_report.rejected;
   report.duplicates_removed += vocab_report.duplicates_removed;
   report.rejected_vocab_details = vocab_report.rejected_records;
+
+  const auto morph_report = DatasetValidator::ValidateAndCleanMorphology(
+      bundle.morphology, bundle.vocabulary, bundle.provenance);
+  report.rejected_records += morph_report.rejected;
+  report.duplicates_removed += morph_report.duplicates_removed;
+  report.rejected_morphology_details = morph_report.rejected_records;
 
   if (auto st = DatasetValidator::ValidateProvenance(bundle); !st.ok()) {
     return core::Result<PipelineReport>::Error(st.code, st.message);
@@ -318,6 +469,12 @@ core::Result<PipelineReport> DatasetPipeline::RunFullPipeline(
     else if (v.language == "hi") ++report.vocab_hindi;
     else if (v.language == "hinglish") ++report.vocab_hinglish;
     report.vocab_senses += static_cast<std::uint32_t>(v.senses.size());
+  }
+  for (const auto& m : bundle.morphology) {
+    if (m.language == "en") ++report.morphology_english;
+    else if (m.language == "hi") ++report.morphology_hindi;
+    else if (m.language == "hinglish") ++report.morphology_hinglish;
+    if (m.is_irregular) ++report.morphology_irregulars;
   }
 
   // Stage 6 & 7: Language Identification & Annotation check
@@ -468,34 +625,7 @@ core::Result<PipelineReport> DatasetPipeline::RunFullPipeline(
   AppendVocabularyFileQueue(bundle.vocabulary, file_queue);
 
   // --- MORPHOLOGY/ ---
-  {
-    const std::vector<std::pair<std::string, std::string>> files = {
-        {"MORPHOLOGY/roots.hbin", "root"},
-        {"MORPHOLOGY/prefixes.hbin", "prefix"},
-        {"MORPHOLOGY/suffixes.hbin", "suffix"},
-        {"MORPHOLOGY/inflections.hbin", "inflection"},
-        {"MORPHOLOGY/derivations.hbin", "derivation"},
-        {"MORPHOLOGY/compounds.hbin", "compound"},
-        {"MORPHOLOGY/word_formation.hbin", "word_formation"},
-        {"MORPHOLOGY/conjugations.hbin", "conjugation"},
-        {"MORPHOLOGY/declensions.hbin", "declension"},
-    };
-    for (const auto& [rel, type] : files) {
-      WrittenFileMeta m{rel, "MORPHOLOGY", DbFileType::DbMorphology, {}, {}};
-      for (const auto& r : bundle.morphology) {
-        if (r.morph_type == type) {
-          auto enc = HbinDatabaseCodec::EncodeMorphology(r);
-          if (enc.ok()) {
-            m.blocks.push_back(std::move(enc.value));
-            m.idx_specs.push_back({r.morph_id, "MORPHOLOGY", r.morph_type, r.language,
-                                   static_cast<std::uint16_t>(DbBlockType::MorphemeEntry),
-                                   true});
-          }
-        }
-      }
-      if (!m.blocks.empty()) file_queue.push_back(std::move(m));
-    }
-  }
+  AppendMorphologyFileQueue(bundle.morphology, file_queue);
 
   // --- GRAMMAR/ ---
   {
@@ -900,6 +1030,7 @@ core::Result<PipelineReport> DatasetPipeline::RunFullPipeline(
     };
     if (auto st = write_index_file("INDEX/global_word_index.hbin", [](const auto&) { return true; }); !st.ok()) return core::Result<PipelineReport>::Error(st.code, st.message);
     if (auto st = write_index_file("INDEX/vocabulary_index.hbin", [](const auto& e) { return e.domain == "VOCABULARY"; }); !st.ok()) return core::Result<PipelineReport>::Error(st.code, st.message);
+    if (auto st = write_index_file("INDEX/morphology_index.hbin", [](const auto& e) { return e.domain == "MORPHOLOGY"; }); !st.ok()) return core::Result<PipelineReport>::Error(st.code, st.message);
     if (auto st = write_index_file("INDEX/grammar_index.hbin", [](const auto& e) { return e.domain == "GRAMMAR"; }); !st.ok()) return core::Result<PipelineReport>::Error(st.code, st.message);
     if (auto st = write_index_file("INDEX/semantic_index.hbin", [](const auto& e) { return e.domain == "SEMANTICS"; }); !st.ok()) return core::Result<PipelineReport>::Error(st.code, st.message);
     if (auto st = write_index_file("INDEX/intent_index.hbin", [](const auto& e) { return e.domain == "INTENT"; }); !st.ok()) return core::Result<PipelineReport>::Error(st.code, st.message);
@@ -914,6 +1045,19 @@ core::Result<PipelineReport> DatasetPipeline::RunFullPipeline(
     }
     if (auto st = ComputeIntegrityAndWrite(output_conversational_root, lookup_meta.value, manifests,
                                            integrities, all_indices, report.hbin_files_written);
+        !st.ok()) {
+      return core::Result<PipelineReport>::Error(st.code, st.message);
+    }
+
+    auto morph_lookup_meta =
+        BuildMorphologyLookupIndexMeta(bundle.morphology, report.morphology_lookup_keys);
+    if (!morph_lookup_meta.ok()) {
+      return core::Result<PipelineReport>::Error(morph_lookup_meta.status.code,
+                                                 morph_lookup_meta.status.message);
+    }
+    if (auto st = ComputeIntegrityAndWrite(output_conversational_root, morph_lookup_meta.value,
+                                           manifests, integrities, all_indices,
+                                           report.hbin_files_written);
         !st.ok()) {
       return core::Result<PipelineReport>::Error(st.code, st.message);
     }
@@ -1319,6 +1463,335 @@ core::Result<VocabValidationReport> DatasetPipeline::ImportVocabularyBatch(
     return core::Result<VocabValidationReport>::Error(parsed.status.code, parsed.status.message);
   }
   return IncrementalImportVocabulary(source_root, conversational_root, parsed.value, tx_id);
+}
+
+core::Result<MorphologyValidationReport> DatasetPipeline::IncrementalImportMorphology(
+    const std::filesystem::path& source_root,
+    const std::filesystem::path& conversational_root,
+    const std::vector<database::MorphologyRecord>& new_records,
+    const std::string& tx_id) {
+  if (!std::filesystem::exists(conversational_root / "CORE" / "database_integrity.hbin")) {
+    return core::Result<MorphologyValidationReport>::Error(
+        core::ErrorCode::NotFound, "Existing conversational database not initialized");
+  }
+
+  std::vector<database::ProvenanceRecord> provenance;
+  {
+    auto prov_blks = database::HbinDatabaseReader::ReadAllBlocks(
+        conversational_root / "TRAINING_DATA" / "DATASET_PROVENANCE.hbin");
+    if (prov_blks.ok()) {
+      for (const auto& b : prov_blks.value) {
+        auto dec = HbinDatabaseCodec::DecodeProvenance(b);
+        if (dec.ok()) provenance.push_back(std::move(dec.value));
+      }
+    }
+    if (provenance.empty() && !source_root.empty()) {
+      auto src_imp = DatasetImporter::ImportSourceDirectory(source_root);
+      if (src_imp.ok()) provenance = std::move(src_imp.value.provenance);
+    }
+  }
+
+  // Load existing vocabulary for base_word_id / related_word_ids foreign-key validation
+  std::error_code ec;
+  std::vector<database::LexicalRecord> vocabulary;
+  for (const char* lang_file :
+       {"english_words.hbin", "hindi_words.hbin", "hinglish_words.hbin"}) {
+    const auto fpath = conversational_root / "VOCABULARY" / lang_file;
+    if (!std::filesystem::exists(fpath, ec)) continue;
+    auto blocks = database::HbinDatabaseReader::ReadAllBlocks(fpath, 32U * 1024U * 1024U);
+    if (blocks.ok()) {
+      for (const auto& blk : blocks.value) {
+        auto dec = HbinDatabaseCodec::DecodeLexical(blk);
+        if (dec.ok()) vocabulary.push_back(std::move(dec.value));
+      }
+    }
+  }
+
+  // Create transaction WAL + snapshot backup BEFORE any mutations
+  database::TransactionManager tx(conversational_root / "TRANSACTIONS" / "database.wal");
+  if (auto st = tx.Begin(tx_id, "MORPHOLOGY"); !st.ok()) {
+    return core::Result<MorphologyValidationReport>::Error(st.code, st.message);
+  }
+
+  const auto backup_dir = conversational_root / "BACKUP" / ("snapshot_" + tx_id);
+  std::filesystem::remove_all(backup_dir, ec);
+  std::filesystem::create_directories(backup_dir, ec);
+  for (const char* sub : {"MORPHOLOGY", "INDEX", "CORE", "SYSTEM"}) {
+    if (std::filesystem::exists(conversational_root / sub, ec)) {
+      std::filesystem::copy(conversational_root / sub, backup_dir / sub,
+                            std::filesystem::copy_options::recursive |
+                                std::filesystem::copy_options::overwrite_existing,
+                            ec);
+      if (ec) {
+        (void)tx.Rollback(tx_id);
+        return core::Result<MorphologyValidationReport>::Error(
+            core::ErrorCode::IoError, "Failed to create morphology backup snapshot");
+      }
+    }
+  }
+
+  auto restore_backup = [&]() {
+    std::error_code rec_ec;
+    for (const char* sub : {"MORPHOLOGY", "INDEX", "CORE", "SYSTEM"}) {
+      if (std::filesystem::exists(backup_dir / sub, rec_ec)) {
+        std::filesystem::remove_all(conversational_root / sub, rec_ec);
+        std::filesystem::copy(backup_dir / sub, conversational_root / sub,
+                              std::filesystem::copy_options::recursive |
+                                  std::filesystem::copy_options::overwrite_existing,
+                              rec_ec);
+      }
+    }
+    (void)tx.Rollback(tx_id);
+  };
+
+  // Validate incoming batch independently
+  auto batch = new_records;
+  auto batch_report = DatasetValidator::ValidateAndCleanMorphology(batch, vocabulary, provenance);
+  if (batch.empty()) {
+    restore_backup();
+    return core::Result<MorphologyValidationReport>::Error(
+        core::ErrorCode::InvalidArgument,
+        "Incremental morphology batch rejected: zero valid records");
+  }
+
+  // Load existing morphology records from all 9 MORPHOLOGY/*.hbin category files
+  std::vector<database::MorphologyRecord> combined;
+  for (const char* morph_file : {
+           "roots.hbin", "prefixes.hbin", "suffixes.hbin", "inflections.hbin",
+           "derivations.hbin", "compounds.hbin", "word_formation.hbin",
+           "conjugations.hbin", "declensions.hbin"}) {
+    const auto fpath = conversational_root / "MORPHOLOGY" / morph_file;
+    if (!std::filesystem::exists(fpath, ec)) continue;
+    auto blocks = database::HbinDatabaseReader::ReadAllBlocks(fpath, 32U * 1024U * 1024U);
+    if (!blocks.ok()) {
+      restore_backup();
+      return core::Result<MorphologyValidationReport>::Error(blocks.status.code,
+                                                             blocks.status.message);
+    }
+    for (const auto& blk : blocks.value) {
+      auto dec = HbinDatabaseCodec::DecodeMorphology(blk);
+      if (!dec.ok()) {
+        restore_backup();
+        return core::Result<MorphologyValidationReport>::Error(dec.status.code,
+                                                               dec.status.message);
+      }
+      combined.push_back(std::move(dec.value));
+    }
+  }
+
+  const std::size_t existing_count = combined.size();
+  for (auto& rec : batch) {
+    combined.push_back(std::move(rec));
+  }
+  auto merged_report =
+      DatasetValidator::ValidateAndCleanMorphology(combined, vocabulary, provenance);
+  batch_report.duplicates_removed += merged_report.duplicates_removed;
+  batch_report.circular_references += merged_report.circular_references;
+  batch_report.broken_references += merged_report.broken_references;
+  (void)existing_count;
+
+  // Load non-morphology existing indices, manifests, and integrities
+  std::vector<DbIndexEntry> preserved_indices;
+  {
+    auto idx_blks = database::HbinDatabaseReader::ReadAllBlocks(
+        conversational_root / "INDEX" / "global_word_index.hbin", 32U * 1024U * 1024U);
+    if (!idx_blks.ok()) {
+      restore_backup();
+      return core::Result<MorphologyValidationReport>::Error(idx_blks.status.code,
+                                                             idx_blks.status.message);
+    }
+    for (const auto& blk : idx_blks.value) {
+      auto dec = HbinDatabaseCodec::DecodeIndexEntry(blk);
+      if (dec.ok() && dec.value.domain != "MORPHOLOGY") {
+        preserved_indices.push_back(std::move(dec.value));
+      }
+    }
+  }
+
+  auto is_rebuilt_rel = [](const std::string& rel) {
+    return rel.rfind("MORPHOLOGY/", 0) == 0 ||
+           rel == "INDEX/global_word_index.hbin" ||
+           rel == "INDEX/morphology_index.hbin" ||
+           rel == "INDEX/morphology_lookup_index.hbin" ||
+           rel == "SYSTEM/schema_version.hbin" ||
+           rel == "SYSTEM/migration_registry.hbin" ||
+           rel == "SYSTEM/database_health.hbin" ||
+           rel == "SYSTEM/integrity_registry.hbin" ||
+           rel == "CORE/database_version.hbin" ||
+           rel == "CORE/database_schema.hbin" ||
+           rel == "CORE/database_manifest.hbin" ||
+           rel == "CORE/database_integrity.hbin";
+  };
+
+  std::vector<DbManifestEntry> manifests;
+  {
+    auto man_blks = database::HbinDatabaseReader::ReadAllBlocks(
+        conversational_root / "CORE" / "database_manifest.hbin");
+    if (man_blks.ok()) {
+      for (const auto& blk : man_blks.value) {
+        auto dec = HbinDatabaseCodec::DecodeManifestEntry(blk);
+        if (dec.ok() && !is_rebuilt_rel(dec.value.relative_path)) {
+          manifests.push_back(std::move(dec.value));
+        }
+      }
+    }
+  }
+
+  std::vector<DbIntegrityEntry> integrities;
+  {
+    auto int_blks = database::HbinDatabaseReader::ReadAllBlocks(
+        conversational_root / "CORE" / "database_integrity.hbin");
+    if (!int_blks.ok()) {
+      restore_backup();
+      return core::Result<MorphologyValidationReport>::Error(int_blks.status.code,
+                                                             int_blks.status.message);
+    }
+    for (const auto& blk : int_blks.value) {
+      auto dec = HbinDatabaseCodec::DecodeIntegrityEntry(blk);
+      if (dec.ok() && !is_rebuilt_rel(dec.value.relative_path)) {
+        integrities.push_back(std::move(dec.value));
+      }
+    }
+  }
+
+  for (const auto& entry :
+       std::filesystem::directory_iterator(conversational_root / "MORPHOLOGY", ec)) {
+    if (entry.path().extension() == ".hbin") {
+      std::filesystem::remove(entry.path(), ec);
+    }
+  }
+
+  std::vector<WrittenFileMeta> morph_queue;
+  AppendMorphologyFileQueue(combined, morph_queue);
+
+  std::vector<DbIndexEntry> all_indices = std::move(preserved_indices);
+  std::uint32_t files_written_tmp = 0;
+  for (const auto& wf : morph_queue) {
+    if (auto st = ComputeIntegrityAndWrite(conversational_root, wf, manifests, integrities,
+                                           all_indices, files_written_tmp);
+        !st.ok()) {
+      restore_backup();
+      return core::Result<MorphologyValidationReport>::Error(st.code, st.message);
+    }
+  }
+
+  auto write_idx_file = [&](const std::string& rel, auto pred) -> core::Status {
+    WrittenFileMeta im{rel, "INDEX", DbFileType::DbIndex, {}, {}};
+    for (const auto& ie : all_indices) {
+      if (pred(ie)) {
+        auto enc = HbinDatabaseCodec::EncodeIndexEntry(ie);
+        if (enc.ok()) im.blocks.push_back(std::move(enc.value));
+      }
+    }
+    return ComputeIntegrityAndWrite(conversational_root, im, manifests, integrities,
+                                    all_indices, files_written_tmp);
+  };
+  if (auto st = write_idx_file("INDEX/global_word_index.hbin", [](const auto&) { return true; });
+      !st.ok()) {
+    restore_backup();
+    return core::Result<MorphologyValidationReport>::Error(st.code, st.message);
+  }
+  if (auto st = write_idx_file("INDEX/morphology_index.hbin",
+                               [](const auto& e) { return e.domain == "MORPHOLOGY"; });
+      !st.ok()) {
+    restore_backup();
+    return core::Result<MorphologyValidationReport>::Error(st.code, st.message);
+  }
+  std::uint32_t lookup_keys = 0;
+  auto lookup_meta = BuildMorphologyLookupIndexMeta(combined, lookup_keys);
+  if (!lookup_meta.ok() ||
+      !ComputeIntegrityAndWrite(conversational_root, lookup_meta.value, manifests, integrities,
+                                all_indices, files_written_tmp)
+           .ok()) {
+    restore_backup();
+    return core::Result<MorphologyValidationReport>::Error(
+        core::ErrorCode::IoError, "Failed writing morphology_lookup_index.hbin");
+  }
+
+  database::DbVersionInfo vinfo{};
+  vinfo.db_id = "FRIDAY-CONVERSATIONAL-DB";
+  vinfo.db_version = "1.0.0";
+  vinfo.db_version_packed = (1U << 16U);
+  vinfo.hbin_schema_major = hbin::kSchemaMajor;
+  vinfo.hbin_schema_minor = hbin::kSchemaMinor;
+  vinfo.total_files = static_cast<std::uint32_t>(integrities.size() + 1U);
+  vinfo.total_records = static_cast<std::uint32_t>(all_indices.size());
+  vinfo.created_date = "2026-12-12";
+  auto vb = HbinDatabaseCodec::EncodeVersionInfo(vinfo);
+
+  for (const auto& [rel, dom, ft] : std::vector<std::tuple<std::string, std::string, DbFileType>>{
+           {"SYSTEM/schema_version.hbin", "SYSTEM", DbFileType::DbSystem},
+           {"SYSTEM/migration_registry.hbin", "SYSTEM", DbFileType::DbSystem},
+           {"SYSTEM/database_health.hbin", "SYSTEM", DbFileType::DbSystem},
+           {"CORE/database_version.hbin", "CORE", DbFileType::DbCore}}) {
+    WrittenFileMeta wm{rel, dom, ft, {}, {}};
+    if (vb.ok()) wm.blocks.push_back(vb.value);
+    if (auto st = ComputeIntegrityAndWrite(conversational_root, wm, manifests, integrities,
+                                           all_indices, files_written_tmp);
+        !st.ok()) {
+      restore_backup();
+      return core::Result<MorphologyValidationReport>::Error(st.code, st.message);
+    }
+  }
+
+  for (const auto& [rel, dom] : std::vector<std::pair<std::string, std::string>>{
+           {"CORE/database_schema.hbin", "CORE"},
+           {"CORE/database_manifest.hbin", "CORE"}}) {
+    WrittenFileMeta wm{rel, dom, DbFileType::DbCore, {}, {}};
+    for (const auto& m : manifests) {
+      auto mb = HbinDatabaseCodec::EncodeManifestEntry(m);
+      if (mb.ok()) wm.blocks.push_back(std::move(mb.value));
+    }
+    if (auto st = ComputeIntegrityAndWrite(conversational_root, wm, manifests, integrities,
+                                           all_indices, files_written_tmp);
+        !st.ok()) {
+      restore_backup();
+      return core::Result<MorphologyValidationReport>::Error(st.code, st.message);
+    }
+  }
+
+  {
+    WrittenFileMeta sr{"SYSTEM/integrity_registry.hbin", "SYSTEM", DbFileType::DbSystem, {}, {}};
+    for (const auto& ie : integrities) {
+      auto ib = HbinDatabaseCodec::EncodeIntegrityEntry(ie);
+      if (ib.ok()) sr.blocks.push_back(std::move(ib.value));
+    }
+    if (auto st = ComputeIntegrityAndWrite(conversational_root, sr, manifests, integrities,
+                                           all_indices, files_written_tmp);
+        !st.ok()) {
+      restore_backup();
+      return core::Result<MorphologyValidationReport>::Error(st.code, st.message);
+    }
+
+    WrittenFileMeta ci{"CORE/database_integrity.hbin", "CORE", DbFileType::DbCore, {}, {}};
+    for (const auto& ie : integrities) {
+      auto ib = HbinDatabaseCodec::EncodeIntegrityEntry(ie);
+      if (ib.ok()) ci.blocks.push_back(std::move(ib.value));
+    }
+    if (auto st = ComputeIntegrityAndWrite(conversational_root, ci, manifests, integrities,
+                                           all_indices, files_written_tmp);
+        !st.ok()) {
+      restore_backup();
+      return core::Result<MorphologyValidationReport>::Error(st.code, st.message);
+    }
+  }
+
+  (void)tx.Commit(tx_id);
+  batch_report.accepted = static_cast<std::uint32_t>(combined.size() - existing_count);
+  return core::Result<MorphologyValidationReport>::Ok(std::move(batch_report));
+}
+
+core::Result<MorphologyValidationReport> DatasetPipeline::ImportMorphologyBatch(
+    const std::filesystem::path& jsonl_path,
+    const std::filesystem::path& source_root,
+    const std::filesystem::path& conversational_root,
+    const std::string& tx_id) {
+  auto parsed = DatasetImporter::ImportMorphologyJsonlFile(jsonl_path);
+  if (!parsed.ok()) {
+    return core::Result<MorphologyValidationReport>::Error(
+        parsed.status.code, parsed.status.message);
+  }
+  return IncrementalImportMorphology(source_root, conversational_root, parsed.value, tx_id);
 }
 
 }  // namespace friday::dataset_pipeline

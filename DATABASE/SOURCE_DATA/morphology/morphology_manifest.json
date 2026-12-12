@@ -1,0 +1,21 @@
+{
+  "expansion_phase": "P2_Morphology_Database_Expansion_v1",
+  "schema_version": 2,
+  "baseline_records_preserved": 13,
+  "expanded_records": {
+    "en": 495,
+    "hi": 347,
+    "hinglish": 328,
+    "total_expanded": 1170,
+    "total_with_baseline": 1183
+  },
+  "linked_to_vocabulary_count": 1095,
+  "alternate_spellings_total": 225,
+  "irregular_records_count": 212,
+  "source_files": [
+    "DATABASE/SOURCE_DATA/vocabulary/morphology_rules.jsonl",
+    "DATABASE/SOURCE_DATA/morphology/english_morphology.jsonl",
+    "DATABASE/SOURCE_DATA/morphology/hindi_morphology.jsonl",
+    "DATABASE/SOURCE_DATA/morphology/hinglish_morphology.jsonl"
+  ]
+}

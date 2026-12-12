@@ -3,6 +3,7 @@
 ## 1. Conversational Knowledge & Rules Assets
 - **`RULES/` (`.hbin`):** Original governance, privacy, voice, safety, language, and integrity rules authored for FRIDAY Foundation Build v1.0 (`FRD-*` rule IDs), verified by SHA-256 + CRC32 inside `RULES/REGISTRY/`.
 - **`DATABASE/CONVERSATIONAL/` (`.hbin`):** Indexed multilingual vocabulary, morphology, grammar, semantic relations, intents, dialogue templates, and cross-lingual English/Hindi/Hinglish records derived from authored/curated source files under `DATABASE/SOURCE_DATA/` (`CC0-1.0` public-domain baseline provenance) and Unicode 15.1.0 character script definitions (`Unicode-3.0`).
+- **Morphology Database Expansion v1 (`SRC-MORPH-EN-01`, `SRC-MORPH-HI-01`, `SRC-MORPH-HG-01`):** Curated, linguistically verified English, Devanagari Hindi, and Hinglish morphological paradigms linked via stable `base_word_id` / `related_word_ids` to `VOCABULARY` (`CC0-1.0`, zero fabricated IPA or synthetic rule guessing).
 - Train, validation, and test splits are strictly separated and verified for zero duplicate leakage by `conversational_db_tests` (`Test #21-#23`).
 
 ## 2. STT Acoustic Model Provenance & Baseline Limitations

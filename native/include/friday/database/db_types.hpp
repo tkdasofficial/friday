@@ -35,6 +35,7 @@ enum class DbBlockType : std::uint16_t {
   MorphemeEntry = 0x1301,
   InflectionPatternEntry = 0x1302,
   WordFormationEntry = 0x1303,
+  MorphLookupEntry = 0x1304,
 
   // GRAMMAR & SENTENCE
   GrammarRuleEntry = 0x1401,
@@ -169,16 +170,49 @@ struct VocabLookupEntry {
 };
 
 struct MorphologyRecord {
+  // V1 core fields (preserved for backward compatibility)
   std::string morph_id;
-  std::string language;
-  std::string morph_type;     // root | prefix | suffix | inflection | derivation | compound | conjugation | declension
-  std::string morpheme;
-  std::string base_form;
-  std::string transformed_form;
+  std::string language;             // en | hi | hinglish
+  std::string morph_type;           // root | prefix | suffix | inflection | derivation | compound | word_formation | conjugation | declension
+  std::string morpheme;             // primary affix or pattern marker
+  std::string base_form;            // base word / citation input
+  std::string transformed_form;     // inflected / derived surface form
   std::string grammatical_features; // e.g. "number=plural;gender=fem;tense=present"
-  std::string example;
+  std::string example;              // primary example sentence
   std::string source_id;
   bool verified{true};
+
+  // V2 expanded fields (Morphology Database Expansion v1)
+  std::string base_word_id;         // Foreign key to LexicalRecord::word_id (optional)
+  std::string script;               // Latin | Devanagari | Mixed
+  std::string root_word;            // Linguistic root / Sanskrit-Hindi dhatu / English root
+  std::string lemma;                // Dictionary citation form
+  std::string stem;                 // Inflectional stem
+  std::string inflected_form;       // Exact inflected/derived form (synced with transformed_form)
+  std::string normalized_form;      // Unicode NFC normalized lookup form
+  std::string romanized_form;       // Romanized form for Hindi / Hinglish
+  std::string pos;                  // Part of speech of the form
+  std::string morph_category;       // plural | past | past_participle | present_participle | 3sg_present | comparative | superlative | gender_fem | oblique_sg | oblique_pl | causative | prefix | suffix | derivation | compound | ...
+  std::string inflection_type;      // regular | irregular | suppletive | stem_change | affixal | invariant | code_switched
+  std::string prefix;
+  std::string suffix;
+  std::string derivation_info;
+  std::string transformation_rule;
+  bool is_irregular{false};
+  std::vector<std::string> alternate_spellings; // Hinglish/Hindi spelling variants mapped to this grammatical form
+  std::vector<std::string> examples;
+  std::vector<std::string> related_word_ids;    // Linked LexicalRecord word_ids
+  std::string verification_status{"verified"};  // verified | curated | synthetic_verified | unverified
+  float confidence{1.0F};
+  bool is_synthetic{false};
+  std::uint16_t schema_version{2};
+};
+
+struct MorphLookupEntry {
+  std::string lookup_key;
+  std::string match_kind;           // inflected | lemma | root | stem | romanized | variant | word_id | pos
+  std::string language;             // en | hi | hinglish
+  std::vector<std::string> morph_ids;
 };
 
 struct GrammarRecord {

@@ -372,35 +372,159 @@ core::Result<VocabLookupEntry> HbinDatabaseCodec::DecodeVocabLookupEntry(
       });
 }
 
+core::Result<std::vector<std::uint8_t>> HbinDatabaseCodec::EncodeMorphologyV1(const MorphologyRecord& r) {
+  return WrapBlockVersioned(DbBlockType::MorphemeEntry, hbin::kBlockVersionV1,
+                              [&](hbin::ByteWriter& w) {
+                                const std::string& base =
+                                    r.base_form.empty() ? r.lemma : r.base_form;
+                                const std::string& trans =
+                                    r.transformed_form.empty() ? r.inflected_form : r.transformed_form;
+                                const std::string& ex =
+                                    !r.example.empty() ? r.example
+                                                       : (!r.examples.empty() ? r.examples.front() : std::string{});
+                                if (!w.WriteStr16(r.morph_id) || !w.WriteStr16(r.language) ||
+                                    !w.WriteStr16(r.morph_type) || !w.WriteStr16(r.morpheme) ||
+                                    !w.WriteStr16(base) || !w.WriteStr16(trans) ||
+                                    !w.WriteStr16(r.grammatical_features) || !w.WriteStr16(ex) ||
+                                    !w.WriteStr16(r.source_id)) {
+                                  return false;
+                                }
+                                w.WriteU8(r.verified ? 1U : 0U);
+                                return true;
+                              });
+}
+
 core::Result<std::vector<std::uint8_t>> HbinDatabaseCodec::EncodeMorphology(const MorphologyRecord& r) {
-  return WrapBlock(DbBlockType::MorphemeEntry, [&](hbin::ByteWriter& w) {
-    if (!w.WriteStr16(r.morph_id) || !w.WriteStr16(r.language) || !w.WriteStr16(r.morph_type) ||
-        !w.WriteStr16(r.morpheme) || !w.WriteStr16(r.base_form) ||
-        !w.WriteStr16(r.transformed_form) || !w.WriteStr16(r.grammatical_features) ||
-        !w.WriteStr16(r.example) || !w.WriteStr16(r.source_id)) {
-      return false;
-    }
-    w.WriteU8(r.verified ? 1U : 0U);
-    return true;
-  });
+  if (r.schema_version == 1U) {
+    return EncodeMorphologyV1(r);
+  }
+  return WrapBlockVersioned(DbBlockType::MorphemeEntry, hbin::kBlockVersionV2,
+                              [&](hbin::ByteWriter& w) {
+                                const std::string& base =
+                                    r.base_form.empty() ? r.lemma : r.base_form;
+                                const std::string& lemma =
+                                    r.lemma.empty() ? base : r.lemma;
+                                const std::string& trans =
+                                    r.transformed_form.empty() ? r.inflected_form : r.transformed_form;
+                                const std::string& infl =
+                                    r.inflected_form.empty() ? trans : r.inflected_form;
+                                const std::string& norm =
+                                    r.normalized_form.empty() ? infl : r.normalized_form;
+                                const std::string& ex =
+                                    !r.example.empty() ? r.example
+                                                       : (!r.examples.empty() ? r.examples.front() : std::string{});
+                                if (!w.WriteStr16(r.morph_id) || !w.WriteStr16(r.language) ||
+                                    !w.WriteStr16(r.morph_type) || !w.WriteStr16(r.morpheme) ||
+                                    !w.WriteStr16(base) || !w.WriteStr16(trans) ||
+                                    !w.WriteStr16(r.grammatical_features) || !w.WriteStr16(ex) ||
+                                    !w.WriteStr16(r.source_id)) {
+                                  return false;
+                                }
+                                w.WriteU8(r.verified ? 1U : 0U);
+                                if (!w.WriteStr16(r.base_word_id) || !w.WriteStr16(r.script) ||
+                                    !w.WriteStr16(r.root_word) || !w.WriteStr16(lemma) ||
+                                    !w.WriteStr16(r.stem) || !w.WriteStr16(infl) ||
+                                    !w.WriteStr16(norm) || !w.WriteStr16(r.romanized_form) ||
+                                    !w.WriteStr16(r.pos) || !w.WriteStr16(r.morph_category) ||
+                                    !w.WriteStr16(r.inflection_type) || !w.WriteStr16(r.prefix) ||
+                                    !w.WriteStr16(r.suffix) || !w.WriteStr16(r.derivation_info) ||
+                                    !w.WriteStr16(r.transformation_rule)) {
+                                  return false;
+                                }
+                                w.WriteU8(r.is_irregular ? 1U : 0U);
+                                if (!WriteVecStr(w, r.alternate_spellings) ||
+                                    !WriteVecStr(w, r.examples) ||
+                                    !WriteVecStr(w, r.related_word_ids) ||
+                                    !w.WriteStr16(r.verification_status)) {
+                                  return false;
+                                }
+                                w.WriteU32(FloatToU32(r.confidence));
+                                w.WriteU8(r.is_synthetic ? 1U : 0U);
+                                w.WriteU16(r.schema_version == 0U ? hbin::kBlockVersionV2 : r.schema_version);
+                                return true;
+                              });
 }
 
 core::Result<MorphologyRecord> HbinDatabaseCodec::DecodeMorphology(std::span<const std::uint8_t> blk) {
-  return UnwrapBlock<MorphologyRecord>(blk, DbBlockType::MorphemeEntry,
-                                       [](hbin::ByteReader& r, MorphologyRecord& out) {
-                                         std::uint8_t ver = 0;
-                                         bool ok = r.ReadStr16(out.morph_id) &&
-                                                   r.ReadStr16(out.language) &&
-                                                   r.ReadStr16(out.morph_type) &&
-                                                   r.ReadStr16(out.morpheme) &&
-                                                   r.ReadStr16(out.base_form) &&
-                                                   r.ReadStr16(out.transformed_form) &&
-                                                   r.ReadStr16(out.grammatical_features) &&
-                                                   r.ReadStr16(out.example) &&
-                                                   r.ReadStr16(out.source_id) && r.ReadU8(ver);
-                                         out.verified = (ver != 0U);
-                                         return ok;
-                                       });
+  return UnwrapBlockVersioned<MorphologyRecord>(
+      blk, DbBlockType::MorphemeEntry,
+      [](hbin::ByteReader& r, std::uint16_t ver_num, MorphologyRecord& out) {
+        std::uint8_t ver = 0;
+        if (!r.ReadStr16(out.morph_id) || !r.ReadStr16(out.language) ||
+            !r.ReadStr16(out.morph_type) || !r.ReadStr16(out.morpheme) ||
+            !r.ReadStr16(out.base_form) || !r.ReadStr16(out.transformed_form) ||
+            !r.ReadStr16(out.grammatical_features) || !r.ReadStr16(out.example) ||
+            !r.ReadStr16(out.source_id) || !r.ReadU8(ver)) {
+          return false;
+        }
+        out.verified = (ver != 0U);
+
+        if (ver_num == hbin::kBlockVersionV1) {
+          out.schema_version = 1U;
+          out.lemma = out.base_form;
+          out.root_word = out.base_form;
+          out.stem = out.base_form;
+          out.inflected_form = out.transformed_form;
+          out.normalized_form = out.transformed_form;
+          out.morph_category = out.morph_type;
+          out.inflection_type = (out.morph_type == "prefix" || out.morph_type == "suffix")
+                                    ? "affixal"
+                                    : "regular";
+          if (out.morph_type == "prefix") out.prefix = out.morpheme;
+          if (out.morph_type == "suffix") out.suffix = out.morpheme;
+          if (!out.example.empty()) out.examples.push_back(out.example);
+          out.verification_status = out.verified ? "verified" : "unverified";
+          out.confidence = 1.0F;
+          out.is_synthetic = false;
+          if (out.language == "hi") out.script = "Devanagari";
+          else if (out.language == "en") out.script = "Latin";
+          else out.script = "Latin";
+          return true;
+        }
+
+        if (ver_num == hbin::kBlockVersionV2) {
+          std::uint8_t irreg = 0, syn = 0;
+          std::uint32_t conf_bits = 0;
+          if (!r.ReadStr16(out.base_word_id) || !r.ReadStr16(out.script) ||
+              !r.ReadStr16(out.root_word) || !r.ReadStr16(out.lemma) ||
+              !r.ReadStr16(out.stem) || !r.ReadStr16(out.inflected_form) ||
+              !r.ReadStr16(out.normalized_form) || !r.ReadStr16(out.romanized_form) ||
+              !r.ReadStr16(out.pos) || !r.ReadStr16(out.morph_category) ||
+              !r.ReadStr16(out.inflection_type) || !r.ReadStr16(out.prefix) ||
+              !r.ReadStr16(out.suffix) || !r.ReadStr16(out.derivation_info) ||
+              !r.ReadStr16(out.transformation_rule) || !r.ReadU8(irreg) ||
+              !ReadVecStr(r, out.alternate_spellings) || !ReadVecStr(r, out.examples) ||
+              !ReadVecStr(r, out.related_word_ids) || !r.ReadStr16(out.verification_status) ||
+              !r.ReadU32(conf_bits) || !r.ReadU8(syn) || !r.ReadU16(out.schema_version)) {
+            return false;
+          }
+          out.is_irregular = (irreg != 0U);
+          out.confidence = U32ToFloat(conf_bits);
+          out.is_synthetic = (syn != 0U);
+          if (out.inflected_form.empty()) out.inflected_form = out.transformed_form;
+          if (out.transformed_form.empty()) out.transformed_form = out.inflected_form;
+          if (out.example.empty() && !out.examples.empty()) out.example = out.examples.front();
+          return true;
+        }
+        return false;
+      });
+}
+
+core::Result<std::vector<std::uint8_t>> HbinDatabaseCodec::EncodeMorphLookupEntry(
+    const MorphLookupEntry& e) {
+  return WrapBlock(DbBlockType::MorphLookupEntry, [&](hbin::ByteWriter& w) {
+    return w.WriteStr16(e.lookup_key) && w.WriteStr16(e.match_kind) &&
+           w.WriteStr16(e.language) && WriteVecStr(w, e.morph_ids);
+  });
+}
+
+core::Result<MorphLookupEntry> HbinDatabaseCodec::DecodeMorphLookupEntry(
+    std::span<const std::uint8_t> blk) {
+  return UnwrapBlock<MorphLookupEntry>(
+      blk, DbBlockType::MorphLookupEntry, [](hbin::ByteReader& r, MorphLookupEntry& out) {
+        return r.ReadStr16(out.lookup_key) && r.ReadStr16(out.match_kind) &&
+               r.ReadStr16(out.language) && ReadVecStr(r, out.morph_ids);
+      });
 }
 
 core::Result<std::vector<std::uint8_t>> HbinDatabaseCodec::EncodeGrammar(const GrammarRecord& r) {

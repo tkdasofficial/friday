@@ -27,6 +27,12 @@ int main(int argc, char** argv) {
             << " total=" << (r.vocab_english + r.vocab_hindi + r.vocab_hinglish)
             << " senses=" << r.vocab_senses
             << " lookup_keys=" << r.vocab_lookup_keys << "\n"
+            << "  morphology_breakdown: en=" << r.morphology_english
+            << " hi=" << r.morphology_hindi
+            << " hinglish=" << r.morphology_hinglish
+            << " total=" << (r.morphology_english + r.morphology_hindi + r.morphology_hinglish)
+            << " irregulars=" << r.morphology_irregulars
+            << " lookup_keys=" << r.morphology_lookup_keys << "\n"
             << "  train/val/test=" << r.train_samples << "/" << r.validation_samples << "/"
             << r.test_samples << " (leakage=" << r.leakage_conflicts_detected << ")\n"
             << "  hbin_files_written=" << r.hbin_files_written << "\n"
@@ -34,8 +40,13 @@ int main(int argc, char** argv) {
             << "  verified_records=" << r.verified_records << "\n"
             << "  synthetic_records=" << r.synthetic_records << "\n";
   for (const auto& rej : r.rejected_vocab_details) {
-    std::cout << "  [REJECTED] id=" << rej.word_id << " word=" << rej.original_word
+    std::cout << "  [REJECTED VOCAB] id=" << rej.word_id << " word=" << rej.original_word
               << " lang=" << rej.language << " reason=" << rej.reason << "\n";
+  }
+  for (const auto& rej : r.rejected_morphology_details) {
+    std::cout << "  [REJECTED MORPH] id=" << rej.morph_id << " base=" << rej.base_form
+              << " infl=" << rej.inflected_form << " lang=" << rej.language
+              << " reason=" << rej.reason << "\n";
   }
 
   // Verify the generated database immediately via DatabaseManager

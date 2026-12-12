@@ -419,6 +419,67 @@ database::LexicalRecord ParseLexicalFromJson(const JsonValue& j) {
   return r;
 }
 
+database::MorphologyRecord ParseMorphologyFromJson(const JsonValue& j) {
+  database::MorphologyRecord r{};
+  r.morph_id = j.Field("morph_id").AsString();
+  r.language = j.Field("language").AsString();
+  r.morph_type = j.Field("morph_type").AsString();
+  r.morpheme = j.Field("morpheme").AsString();
+  r.base_form = j.Field("base_form").AsString();
+  r.lemma = j.Field("lemma").AsString();
+  if (r.base_form.empty()) r.base_form = r.lemma;
+  if (r.lemma.empty()) r.lemma = r.base_form;
+
+  r.transformed_form = j.Field("transformed_form").AsString();
+  r.inflected_form = j.Field("inflected_form").AsString();
+  if (r.transformed_form.empty()) r.transformed_form = r.inflected_form;
+  if (r.inflected_form.empty()) r.inflected_form = r.transformed_form;
+
+  r.normalized_form = j.Field("normalized_form").AsString();
+  if (r.normalized_form.empty() && !r.inflected_form.empty()) {
+    r.normalized_form = tokenizer::UnicodeProcessor::Normalize(r.inflected_form).normalized_text;
+  }
+
+  r.grammatical_features = j.Field("grammatical_features").AsString();
+  r.example = j.Field("example").AsString();
+  r.examples = j.Field("examples").AsStringArray();
+  if (r.example.empty() && !r.examples.empty()) r.example = r.examples.front();
+  if (r.examples.empty() && !r.example.empty()) r.examples.push_back(r.example);
+
+  r.source_id = j.Field("source_id").AsString();
+  r.verified = j.Field("verified").AsBool(true);
+
+  r.base_word_id = j.Field("base_word_id").AsString();
+  r.script = j.Field("script").AsString();
+  r.root_word = j.Field("root_word").AsString();
+  if (r.root_word.empty()) r.root_word = r.lemma;
+  r.stem = j.Field("stem").AsString();
+  if (r.stem.empty()) r.stem = r.root_word;
+  r.romanized_form = j.Field("romanized_form").AsString();
+  r.pos = j.Field("pos").AsString();
+  r.morph_category = j.Field("morph_category").AsString();
+  if (r.morph_category.empty()) r.morph_category = r.morph_type;
+  r.inflection_type = j.Field("inflection_type").AsString();
+  if (r.inflection_type.empty()) {
+    r.inflection_type =
+        (r.morph_type == "prefix" || r.morph_type == "suffix") ? "affixal" : "regular";
+  }
+  r.prefix = j.Field("prefix").AsString();
+  if (r.prefix.empty() && r.morph_type == "prefix") r.prefix = r.morpheme;
+  r.suffix = j.Field("suffix").AsString();
+  if (r.suffix.empty() && r.morph_type == "suffix") r.suffix = r.morpheme;
+  r.derivation_info = j.Field("derivation_info").AsString();
+  r.transformation_rule = j.Field("transformation_rule").AsString();
+  r.is_irregular = j.Field("is_irregular").AsBool(false);
+  r.alternate_spellings = j.Field("alternate_spellings").AsStringArray();
+  r.related_word_ids = j.Field("related_word_ids").AsStringArray();
+  r.verification_status = j.Field("verification_status").AsString(r.verified ? "verified" : "unverified");
+  r.confidence = static_cast<float>(j.Field("confidence").AsDouble(1.0));
+  r.is_synthetic = j.Field("is_synthetic").AsBool(false);
+  r.schema_version = static_cast<std::uint16_t>(j.Field("schema_version").AsUInt(2));
+  return r;
+}
+
 }  // namespace
 
 core::Result<std::vector<database::CharacterRecord>>
@@ -520,6 +581,21 @@ core::Result<std::vector<database::LexicalRecord>> DatasetImporter::ImportVocabu
     records.push_back(ParseLexicalFromJson(j));
   }
   return core::Result<std::vector<database::LexicalRecord>>::Ok(std::move(records));
+}
+
+core::Result<std::vector<database::MorphologyRecord>> DatasetImporter::ImportMorphologyJsonlFile(
+    const std::filesystem::path& jsonl_path) {
+  auto rows = ReadJsonlFile(jsonl_path);
+  if (!rows.ok()) {
+    return core::Result<std::vector<database::MorphologyRecord>>::Error(rows.status.code,
+                                                                         rows.status.message);
+  }
+  std::vector<database::MorphologyRecord> records;
+  records.reserve(rows.value.size());
+  for (const auto& j : rows.value) {
+    records.push_back(ParseMorphologyFromJson(j));
+  }
+  return core::Result<std::vector<database::MorphologyRecord>>::Ok(std::move(records));
 }
 
 core::Result<std::vector<database::LexicalRecord>> DatasetImporter::ImportVocabularyTsvFile(
@@ -680,23 +756,28 @@ core::Result<SourceBundle> DatasetImporter::ImportSourceDirectory(
     }
   }
 
-  // 3. Morphology JSONL
+  // 3. Morphology JSONL (baseline + expanded EN/HI/Hinglish datasets)
   {
-    auto rows = ReadJsonlFile(source_root / "vocabulary" / "morphology_rules.jsonl");
-    if (!rows.ok()) return core::Result<SourceBundle>::Error(rows.status.code, rows.status.message);
-    for (const auto& j : rows.value) {
-      database::MorphologyRecord r{};
-      r.morph_id = j.Field("morph_id").AsString();
-      r.language = j.Field("language").AsString();
-      r.morph_type = j.Field("morph_type").AsString();
-      r.morpheme = j.Field("morpheme").AsString();
-      r.base_form = j.Field("base_form").AsString();
-      r.transformed_form = j.Field("transformed_form").AsString();
-      r.grammatical_features = j.Field("grammatical_features").AsString();
-      r.example = j.Field("example").AsString();
-      r.source_id = j.Field("source_id").AsString();
-      r.verified = j.Field("verified").AsBool(true);
-      bundle.morphology.push_back(std::move(r));
+    auto base_morph = ImportMorphologyJsonlFile(source_root / "vocabulary" / "morphology_rules.jsonl");
+    if (!base_morph.ok()) {
+      return core::Result<SourceBundle>::Error(base_morph.status.code, base_morph.status.message);
+    }
+    bundle.morphology = std::move(base_morph.value);
+
+    for (const char* fname : {"english_morphology.jsonl", "hindi_morphology.jsonl",
+                              "hinglish_morphology.jsonl", "custom_morphology.jsonl"}) {
+      const auto jsonl_path = source_root / "morphology" / fname;
+      std::error_code ec;
+      if (std::filesystem::exists(jsonl_path, ec)) {
+        auto extra = ImportMorphologyJsonlFile(jsonl_path);
+        if (!extra.ok()) {
+          return core::Result<SourceBundle>::Error(extra.status.code, extra.status.message);
+        }
+        bundle.morphology.reserve(bundle.morphology.size() + extra.value.size());
+        for (auto& rec : extra.value) {
+          bundle.morphology.push_back(std::move(rec));
+        }
+      }
     }
   }
 

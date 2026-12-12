@@ -80,6 +80,18 @@ std::uint32_t DatasetValidator::CleanAndNormalize(SourceBundle& bundle) {
     s.target_response = tokenizer::UnicodeProcessor::Normalize(s.target_response).normalized_text;
     ++normalized_count;
   }
+  for (auto& m : bundle.morphology) {
+    if (m.base_form.empty()) m.base_form = m.lemma;
+    if (m.lemma.empty()) m.lemma = m.base_form;
+    if (m.transformed_form.empty()) m.transformed_form = m.inflected_form;
+    if (m.inflected_form.empty()) m.inflected_form = m.transformed_form;
+    m.base_form = tokenizer::UnicodeProcessor::Normalize(m.base_form).normalized_text;
+    m.lemma = tokenizer::UnicodeProcessor::Normalize(m.lemma).normalized_text;
+    m.transformed_form = tokenizer::UnicodeProcessor::Normalize(m.transformed_form).normalized_text;
+    m.inflected_form = m.transformed_form;
+    m.normalized_form = m.inflected_form;
+    ++normalized_count;
+  }
   return normalized_count;
 }
 
@@ -358,6 +370,290 @@ VocabValidationReport DatasetValidator::ValidateAndCleanVocabulary(
 
     r.schema_version = 2;
     accepted.push_back(std::move(r));
+  }
+
+  report.accepted = static_cast<std::uint32_t>(accepted.size());
+  records = std::move(accepted);
+  return report;
+}
+
+MorphologyValidationReport DatasetValidator::ValidateAndCleanMorphology(
+    std::vector<database::MorphologyRecord>& records,
+    const std::vector<database::LexicalRecord>& vocabulary,
+    const std::vector<database::ProvenanceRecord>& provenance) {
+  MorphologyValidationReport report{};
+  report.total_input = static_cast<std::uint32_t>(records.size());
+
+  std::unordered_set<std::string> valid_sources;
+  for (const auto& p : provenance) {
+    if (!p.source_id.empty() && !p.license.empty()) {
+      valid_sources.insert(p.source_id);
+    }
+  }
+
+  std::unordered_set<std::string> valid_word_ids;
+  valid_word_ids.reserve(vocabulary.size());
+  for (const auto& v : vocabulary) {
+    if (!v.word_id.empty()) {
+      valid_word_ids.insert(v.word_id);
+    }
+  }
+
+  auto reject = [&](const database::MorphologyRecord& r, const std::string& reason) {
+    ++report.rejected;
+    report.rejected_records.push_back(RejectedMorphologyRecord{
+        .morph_id = r.morph_id,
+        .base_form = r.base_form.empty() ? r.lemma : r.base_form,
+        .inflected_form = r.inflected_form.empty() ? r.transformed_form : r.inflected_form,
+        .language = r.language,
+        .reason = reason,
+    });
+  };
+
+  auto has_bad_utf8_in_vec = [](const std::vector<std::string>& vec) {
+    for (const auto& item : vec) {
+      if (tokenizer::UnicodeProcessor::HasMalformedUnicode(item)) return true;
+    }
+    return false;
+  };
+
+  auto is_valid_morph_type = [](const std::string& t) {
+    return t == "root" || t == "prefix" || t == "suffix" || t == "inflection" ||
+           t == "derivation" || t == "compound" || t == "word_formation" ||
+           t == "conjugation" || t == "declension";
+  };
+
+  std::unordered_set<std::string> seen_ids;
+  std::unordered_set<std::string> seen_semantic;
+  std::vector<database::MorphologyRecord> preliminary;
+  preliminary.reserve(records.size());
+
+  for (auto& r : records) {
+    if (r.base_form.empty()) r.base_form = r.lemma;
+    if (r.lemma.empty()) r.lemma = r.base_form;
+    if (r.transformed_form.empty()) r.transformed_form = r.inflected_form;
+    if (r.inflected_form.empty()) r.inflected_form = r.transformed_form;
+
+    // 1. UTF-8 / Malformed Unicode validation across all fields
+    const bool bad_utf8 =
+        tokenizer::UnicodeProcessor::HasMalformedUnicode(r.morph_id) ||
+        tokenizer::UnicodeProcessor::HasMalformedUnicode(r.language) ||
+        tokenizer::UnicodeProcessor::HasMalformedUnicode(r.morph_type) ||
+        tokenizer::UnicodeProcessor::HasMalformedUnicode(r.morpheme) ||
+        tokenizer::UnicodeProcessor::HasMalformedUnicode(r.base_form) ||
+        tokenizer::UnicodeProcessor::HasMalformedUnicode(r.transformed_form) ||
+        tokenizer::UnicodeProcessor::HasMalformedUnicode(r.grammatical_features) ||
+        tokenizer::UnicodeProcessor::HasMalformedUnicode(r.example) ||
+        tokenizer::UnicodeProcessor::HasMalformedUnicode(r.root_word) ||
+        tokenizer::UnicodeProcessor::HasMalformedUnicode(r.lemma) ||
+        tokenizer::UnicodeProcessor::HasMalformedUnicode(r.stem) ||
+        tokenizer::UnicodeProcessor::HasMalformedUnicode(r.inflected_form) ||
+        tokenizer::UnicodeProcessor::HasMalformedUnicode(r.normalized_form) ||
+        tokenizer::UnicodeProcessor::HasMalformedUnicode(r.romanized_form) ||
+        tokenizer::UnicodeProcessor::HasMalformedUnicode(r.prefix) ||
+        tokenizer::UnicodeProcessor::HasMalformedUnicode(r.suffix) ||
+        tokenizer::UnicodeProcessor::HasMalformedUnicode(r.derivation_info) ||
+        tokenizer::UnicodeProcessor::HasMalformedUnicode(r.transformation_rule) ||
+        has_bad_utf8_in_vec(r.alternate_spellings) ||
+        has_bad_utf8_in_vec(r.examples);
+    if (bad_utf8) {
+      reject(r, "INVALID_UTF8_OR_MALFORMED_UNICODE");
+      continue;
+    }
+
+    // 2. Schema version & numeric range
+    if (r.schema_version != 1U && r.schema_version != 2U) {
+      reject(r, "UNSUPPORTED_SCHEMA_VERSION");
+      continue;
+    }
+    if (r.confidence < 0.0F || r.confidence > 1.0F) {
+      reject(r, "INVALID_CONFIDENCE_RANGE");
+      continue;
+    }
+
+    // 3. Language & morph_type validation
+    r.language = tokenizer::UnicodeProcessor::ToLowerAscii(r.language);
+    if (r.language != "en" && r.language != "hi" && r.language != "hinglish") {
+      reject(r, "INVALID_LANGUAGE_IDENTIFIER");
+      continue;
+    }
+    r.morph_type = tokenizer::UnicodeProcessor::ToLowerAscii(r.morph_type);
+    if (!is_valid_morph_type(r.morph_type)) {
+      reject(r, "INVALID_MORPH_TYPE");
+      continue;
+    }
+
+    // 4. Mandatory fields
+    if (r.morph_id.empty() || r.base_form.empty() || r.transformed_form.empty()) {
+      reject(r, "MISSING_MANDATORY_MORPHOLOGY_FIELD");
+      continue;
+    }
+
+    // 5. Provenance verification
+    if (r.source_id.empty() ||
+        (!valid_sources.empty() && valid_sources.find(r.source_id) == valid_sources.end())) {
+      reject(r, "MISSING_OR_UNVERIFIED_PROVENANCE");
+      continue;
+    }
+
+    // 6. Unicode NFC normalization
+    r.base_form = tokenizer::UnicodeProcessor::Normalize(r.base_form).normalized_text;
+    r.lemma = tokenizer::UnicodeProcessor::Normalize(r.lemma).normalized_text;
+    r.root_word = tokenizer::UnicodeProcessor::Normalize(
+                      r.root_word.empty() ? r.lemma : r.root_word)
+                      .normalized_text;
+    r.stem = tokenizer::UnicodeProcessor::Normalize(r.stem.empty() ? r.root_word : r.stem)
+                 .normalized_text;
+    r.transformed_form = tokenizer::UnicodeProcessor::Normalize(r.transformed_form).normalized_text;
+    r.inflected_form = r.transformed_form;
+    r.normalized_form = r.inflected_form;
+    if (r.base_form.empty() || r.inflected_form.empty()) {
+      reject(r, "EMPTY_AFTER_NORMALIZATION");
+      continue;
+    }
+    for (auto& alt : r.alternate_spellings) {
+      alt = tokenizer::UnicodeProcessor::Normalize(alt).normalized_text;
+    }
+    if (r.example.empty() && !r.examples.empty()) r.example = r.examples.front();
+    if (r.examples.empty() && !r.example.empty()) r.examples.push_back(r.example);
+    if (r.verification_status.empty()) {
+      r.verification_status = r.is_synthetic ? "synthetic_verified"
+                            : (r.verified ? "verified" : "unverified");
+    }
+    ++report.normalized_count;
+
+    // 7. Script consistency
+    const auto dom_script = tokenizer::UnicodeProcessor::DetectDominantScript(r.inflected_form);
+    if (r.language == "hi" && dom_script != tokenizer::ScriptType::Devanagari &&
+        dom_script != tokenizer::ScriptType::Mixed) {
+      reject(r, "SCRIPT_LANGUAGE_MISMATCH_HI_REQUIRES_DEVANAGARI");
+      continue;
+    }
+    if (r.language == "en" && dom_script != tokenizer::ScriptType::Latin) {
+      reject(r, "SCRIPT_LANGUAGE_MISMATCH_EN_REQUIRES_LATIN");
+      continue;
+    }
+    if (r.language == "hinglish" && dom_script != tokenizer::ScriptType::Latin &&
+        dom_script != tokenizer::ScriptType::Mixed) {
+      reject(r, "SCRIPT_LANGUAGE_MISMATCH_HINGLISH_REQUIRES_LATIN_OR_MIXED");
+      continue;
+    }
+    if (r.script.empty()) {
+      r.script = tokenizer::UnicodeProcessor::ScriptName(dom_script);
+    }
+
+    // 8. Affix & Irregular consistency checks
+    if ((r.morph_type == "prefix" && r.morpheme.empty() && r.prefix.empty()) ||
+        (r.morph_type == "suffix" && r.morpheme.empty() && r.suffix.empty())) {
+      reject(r, "MISSING_AFFIX_MORPHEME");
+      continue;
+    }
+    if (r.is_irregular && tokenizer::UnicodeProcessor::ToLowerAscii(r.inflection_type) == "regular") {
+      reject(r, "CONFLICTING_IRREGULAR_INDICATOR");
+      continue;
+    }
+
+    // 9. Vocabulary foreign-key reference validation (when vocabulary provided)
+    if (!valid_word_ids.empty()) {
+      if (!r.base_word_id.empty() && valid_word_ids.find(r.base_word_id) == valid_word_ids.end()) {
+        ++report.broken_references;
+        reject(r, "BROKEN_BASE_WORD_ID_REFERENCE");
+        continue;
+      }
+      bool bad_related = false;
+      for (const auto& wid : r.related_word_ids) {
+        if (!wid.empty() && valid_word_ids.find(wid) == valid_word_ids.end()) {
+          bad_related = true;
+          break;
+        }
+      }
+      if (bad_related) {
+        ++report.broken_references;
+        reject(r, "BROKEN_RELATED_WORD_ID_REFERENCE");
+        continue;
+      }
+    }
+
+    // 10. Duplicate ID & duplicate morphological paradigm key checks
+    if (!seen_ids.insert(r.morph_id).second) {
+      ++report.duplicates_removed;
+      reject(r, "DUPLICATE_MORPH_ID");
+      continue;
+    }
+    const std::string sem_key =
+        r.language + "|" + r.morph_type + "|" +
+        tokenizer::UnicodeProcessor::ToLowerAscii(r.base_form) + "|" +
+        tokenizer::UnicodeProcessor::ToLowerAscii(r.transformed_form) + "|" +
+        tokenizer::UnicodeProcessor::ToLowerAscii(r.grammatical_features);
+    if (!seen_semantic.insert(sem_key).second) {
+      ++report.duplicates_removed;
+      reject(r, "DUPLICATE_MORPHOLOGY_RECORD");
+      continue;
+    }
+
+    r.schema_version = 2;
+    preliminary.push_back(std::move(r));
+  }
+
+  // 11. Derivational / Affixal Circular Reference Detection (per language directed graph)
+  // Edges are (base_form -> inflected_form) for derivation | prefix | suffix | word_formation.
+  std::unordered_map<std::string, std::unordered_map<std::string, std::vector<std::size_t>>> adj;
+  std::vector<bool> keep(preliminary.size(), true);
+
+  for (std::size_t i = 0; i < preliminary.size(); ++i) {
+    const auto& r = preliminary[i];
+    if (r.morph_type != "derivation" && r.morph_type != "prefix" &&
+        r.morph_type != "suffix" && r.morph_type != "word_formation") {
+      continue;
+    }
+    const std::string u = tokenizer::UnicodeProcessor::ToLowerAscii(r.base_form);
+    const std::string v = tokenizer::UnicodeProcessor::ToLowerAscii(r.inflected_form);
+    if (u == v) {
+      keep[i] = false;
+      ++report.circular_references;
+      reject(r, "CIRCULAR_TRANSFORMATION_REFERENCE");
+      continue;
+    }
+    adj[r.language][u].push_back(i);
+  }
+
+  // DFS cycle detection marking closing edge(s) for rejection
+  for (auto& [lang, graph] : adj) {
+    (void)lang;
+    std::unordered_map<std::string, int> color;  // 0=unvisited, 1=visiting, 2=done
+    auto dfs = [&](auto& self, const std::string& u) -> void {
+      color[u] = 1;
+      auto it = graph.find(u);
+      if (it != graph.end()) {
+        for (const std::size_t rec_idx : it->second) {
+          if (!keep[rec_idx]) continue;
+          const std::string v =
+              tokenizer::UnicodeProcessor::ToLowerAscii(preliminary[rec_idx].inflected_form);
+          const int c = color[v];
+          if (c == 1) {
+            keep[rec_idx] = false;
+            ++report.circular_references;
+            reject(preliminary[rec_idx], "CIRCULAR_TRANSFORMATION_REFERENCE");
+          } else if (c == 0) {
+            self(self, v);
+          }
+        }
+      }
+      color[u] = 2;
+    };
+    for (const auto& [node, _] : graph) {
+      if (color[node] == 0) {
+        dfs(dfs, node);
+      }
+    }
+  }
+
+  std::vector<database::MorphologyRecord> accepted;
+  accepted.reserve(preliminary.size());
+  for (std::size_t i = 0; i < preliminary.size(); ++i) {
+    if (keep[i]) {
+      accepted.push_back(std::move(preliminary[i]));
+    }
   }
 
   report.accepted = static_cast<std::uint32_t>(accepted.size());

@@ -101,6 +101,14 @@ else()
     )
     add_test(NAME VocabDbTests COMMAND vocab_db_tests ${CMAKE_CURRENT_SOURCE_DIR}/../DATABASE)
 
+    add_executable(morphology_db_tests
+        tests/morphology_db_tests.cpp
+    )
+    target_link_libraries(morphology_db_tests PRIVATE
+        friday_core_lib
+    )
+    add_test(NAME MorphologyDbTests COMMAND morphology_db_tests ${CMAKE_CURRENT_SOURCE_DIR}/../DATABASE)
+
     add_executable(voice_engine_tests
         tests/voice_engine_tests.cpp
     )

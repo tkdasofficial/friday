@@ -70,18 +70,78 @@ class VocabularyManager {
 
 namespace friday::morphology {
 
+struct MorphologyLanguageCounts {
+  std::uint32_t total{0};
+  std::uint32_t english{0};
+  std::uint32_t hindi{0};
+  std::uint32_t hinglish{0};
+  std::uint32_t irregular{0};
+};
+
+struct MorphologyAnalysisResult {
+  std::string query;
+  std::string normalized_query;
+  std::string language_hint;
+  std::vector<database::MorphologyRecord> matches;
+  std::vector<std::string> matched_lemmas;
+  std::vector<std::string> linked_word_ids;
+  bool used_fallback{false};
+};
+
 class MorphologyManager {
  public:
   explicit MorphologyManager(database::DatabaseManager& db) noexcept : db_(db) {}
 
+  // Existing backward-compatible APIs (upgraded internally to use O(1) lookup index when available)
   [[nodiscard]] core::Result<std::vector<database::MorphologyRecord>> AnalyzeWord(
       const std::string& surface, const std::string& language);
   [[nodiscard]] core::Result<std::vector<database::MorphologyRecord>> GetByType(
       const std::string& morph_type);
 
+  // Expanded Morphology Database APIs (Phase 2)
+  [[nodiscard]] core::Result<database::MorphologyRecord> LookupByMorphId(
+      const std::string& morph_id);
+  [[nodiscard]] core::Result<std::vector<database::MorphologyRecord>> LookupByWordId(
+      const std::string& word_id);
+  [[nodiscard]] core::Result<std::vector<database::MorphologyRecord>> LookupByLemma(
+      const std::string& lemma, const std::string& language_hint = "");
+  [[nodiscard]] core::Result<std::vector<database::MorphologyRecord>> LookupInflectedForm(
+      const std::string& inflected_form, const std::string& language_hint = "");
+  [[nodiscard]] core::Result<std::vector<database::MorphologyRecord>> LookupRootWord(
+      const std::string& root_word, const std::string& language_hint = "");
+  [[nodiscard]] core::Result<std::vector<database::MorphologyRecord>> LookupByLanguage(
+      const std::string& language, std::size_t max_results = 0);
+  [[nodiscard]] core::Result<std::vector<database::MorphologyRecord>> LookupByPartOfSpeech(
+      const std::string& pos, const std::string& language_hint = "", std::size_t max_results = 0);
+  [[nodiscard]] core::Result<std::vector<database::MorphologyRecord>> GetWordForms(
+      const std::string& word_or_id, const std::string& language_hint = "");
+  [[nodiscard]] core::Result<MorphologyAnalysisResult> AnalyzeMorphology(
+      const std::string& surface, const std::string& language_hint = "");
+  [[nodiscard]] core::Result<std::vector<database::MorphologyRecord>> GetRelatedForms(
+      const std::string& word_or_id, const std::string& language_hint = "");
+  [[nodiscard]] MorphologyLanguageCounts GetLanguageCounts() const;
+  void InvalidateLookupCache() noexcept;
+
  private:
+  void EnsureLookupIndexLoaded() const;
+  [[nodiscard]] core::Result<std::vector<database::MorphologyRecord>> FetchMorphIds(
+      const std::vector<std::string>& morph_ids,
+      const std::string& language_hint,
+      std::size_t max_results = 0);
+
   database::DatabaseManager& db_;
+  mutable std::mutex lookup_mutex_;
+  mutable bool lookup_loaded_{false};
+  mutable bool has_lookup_index_file_{false};
+  mutable std::unordered_map<std::string, std::vector<std::string>> inflected_map_;
+  mutable std::unordered_map<std::string, std::vector<std::string>> lemma_map_;
+  mutable std::unordered_map<std::string, std::vector<std::string>> root_map_;
+  mutable std::unordered_map<std::string, std::vector<std::string>> word_id_map_;
+  mutable std::unordered_map<std::string, std::vector<std::string>> pos_map_;
+  mutable std::vector<std::string> irregular_ids_;
 };
+
+using MorphologyDatabaseManager = MorphologyManager;
 
 }  // namespace friday::morphology
 
