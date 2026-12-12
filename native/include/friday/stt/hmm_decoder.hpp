@@ -53,12 +53,22 @@ class HmmDecoder {
       float* total_score_out = nullptr) const;
 
  private:
+  struct TrieNode {
+    std::uint16_t phoneme_id{0U};
+    std::int32_t terminal_word_idx{-1};
+    float best_lm_prior{-1e9F};
+    std::vector<std::pair<std::uint16_t, std::uint32_t>> children;
+  };
+
+  void RebuildTrie();
+
   [[nodiscard]] float ScoreLexiconWord(const std::vector<MfccExtractor::StaticVector>& mfccs,
                                        const LexiconEntry& entry) const;
 
   const PhonemeInventory& inventory_;
   const AcousticModel& model_;
   std::vector<LexiconEntry> lexicon_;
+  std::vector<TrieNode> trie_;
 };
 
 }  // namespace friday::stt

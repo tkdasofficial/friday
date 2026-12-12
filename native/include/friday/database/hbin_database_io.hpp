@@ -38,10 +38,17 @@ class HbinDatabaseCodec {
       std::span<const std::uint8_t> blk);
 
   [[nodiscard]] static core::Result<std::vector<std::uint8_t>> EncodeGrammar(const GrammarRecord& r);
+  [[nodiscard]] static core::Result<std::vector<std::uint8_t>> EncodeGrammarV1(const GrammarRecord& r);
   [[nodiscard]] static core::Result<GrammarRecord> DecodeGrammar(std::span<const std::uint8_t> blk);
 
   [[nodiscard]] static core::Result<std::vector<std::uint8_t>> EncodeSentencePattern(const SentencePatternRecord& r);
+  [[nodiscard]] static core::Result<std::vector<std::uint8_t>> EncodeSentencePatternV1(const SentencePatternRecord& r);
   [[nodiscard]] static core::Result<SentencePatternRecord> DecodeSentencePattern(std::span<const std::uint8_t> blk);
+
+  [[nodiscard]] static core::Result<std::vector<std::uint8_t>> EncodeGrammarLookupEntry(
+      const GrammarLookupEntry& e);
+  [[nodiscard]] static core::Result<GrammarLookupEntry> DecodeGrammarLookupEntry(
+      std::span<const std::uint8_t> blk);
 
   [[nodiscard]] static core::Result<std::vector<std::uint8_t>> EncodeSemantic(const SemanticRecord& r);
   [[nodiscard]] static core::Result<SemanticRecord> DecodeSemantic(std::span<const std::uint8_t> blk);

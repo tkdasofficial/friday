@@ -13,15 +13,50 @@ constexpr float kNegInf = -1e18F;
 }  // namespace
 
 HmmDecoder::HmmDecoder(const PhonemeInventory& inventory, const AcousticModel& acoustic_model)
-    : inventory_(inventory), model_(acoustic_model) {}
+    : inventory_(inventory), model_(acoustic_model) {
+  RebuildTrie();
+}
 
 void HmmDecoder::SetLexicon(std::vector<LexiconEntry> entries) {
   lexicon_ = std::move(entries);
+  RebuildTrie();
 }
 
 void HmmDecoder::AddLexiconEntry(LexiconEntry entry) {
   if (!entry.word.empty() && !entry.phonemes.empty()) {
     lexicon_.push_back(std::move(entry));
+    RebuildTrie();
+  }
+}
+
+void HmmDecoder::RebuildTrie() {
+  trie_.clear();
+  trie_.push_back(TrieNode{});  // Root node 0
+  for (std::size_t w = 0U; w < lexicon_.size(); ++w) {
+    const auto& entry = lexicon_[w];
+    if (entry.phonemes.empty()) continue;
+    std::uint32_t cur = 0U;
+    for (std::uint16_t pid : entry.phonemes) {
+      std::uint32_t next_node = 0U;
+      for (const auto& [cpid, cnode] : trie_[cur].children) {
+        if (cpid == pid) {
+          next_node = cnode;
+          break;
+        }
+      }
+      if (next_node == 0U) {
+        next_node = static_cast<std::uint32_t>(trie_.size());
+        trie_[cur].children.emplace_back(pid, next_node);
+        TrieNode node{};
+        node.phoneme_id = pid;
+        trie_.push_back(std::move(node));
+      }
+      cur = next_node;
+    }
+    if (trie_[cur].terminal_word_idx < 0 || entry.lm_log_prior > trie_[cur].best_lm_prior) {
+      trie_[cur].terminal_word_idx = static_cast<std::int32_t>(w);
+      trie_[cur].best_lm_prior = entry.lm_log_prior;
+    }
   }
 }
 
@@ -263,9 +298,9 @@ RecognitionResult HmmDecoder::Decode(const std::vector<MfccExtractor::StaticVect
     return emit_cache[(t * P + pid) * PhonemeHmm::kStates + st];
   };
 
-  if (!lexicon_.empty()) {
-    // Segment-level Viterbi beam search across multi-word lexicon sequences.
-    // State `dp[t]` stores best accumulated score reaching word boundary at frame t.
+  if (!lexicon_.empty() && trie_.size() > 1U) {
+    // Time-synchronous phonetic prefix-trie Viterbi beam search across multi-word sequences.
+    // State `best_at_end[t]` stores the best accumulated score reaching a word boundary at frame t.
     struct WordBackptr {
       float score{kNegInf};
       std::ptrdiff_t prev_end_frame{-1};
@@ -274,84 +309,129 @@ RecognitionResult HmmDecoder::Decode(const std::vector<MfccExtractor::StaticVect
     std::vector<WordBackptr> best_at_end(T + 1U);
     best_at_end[0].score = 0.0F;
 
-    // Candidate word spans scored via real HMM Viterbi forced alignment inside active beam segments.
-    // For efficiency on Snapdragon 680, evaluate active word candidates from boundary points.
-    std::vector<float> single_dp_prev;
-    std::vector<float> single_dp_cur;
+    const std::size_t num_states = trie_.size() * PhonemeHmm::kStates;
+    const std::size_t max_beam = std::max<std::size_t>(cfg.beam_width * 24U, 512U);
 
-    for (std::size_t start_t = 0U; start_t < T; ++start_t) {
-      if (best_at_end[start_t].score <= kNegInf * 0.5F) {
-        continue;
+    std::vector<float> cur_score(num_states, kNegInf);
+    std::vector<std::uint32_t> cur_start(num_states, 0U);
+    std::vector<std::uint32_t> cur_active;
+    cur_active.reserve(max_beam + 64U);
+
+    std::vector<float> next_score(num_states, kNegInf);
+    std::vector<std::uint32_t> next_start(num_states, 0U);
+    std::vector<std::uint32_t> next_active;
+    next_active.reserve(max_beam + 64U);
+
+    auto relax_cur = [&](std::uint32_t sid, float sc, std::uint32_t start_f) {
+      if (cur_score[sid] <= kNegInf * 0.5F) {
+        cur_active.push_back(sid);
+        cur_score[sid] = sc;
+        cur_start[sid] = start_f;
+      } else if (sc > cur_score[sid]) {
+        cur_score[sid] = sc;
+        cur_start[sid] = start_f;
       }
-      // Optional skip-silence step across low-energy gaps
-      const float sil_step =
-          best_at_end[start_t].score + emit_at(start_t, PhonemeInventory::kSilenceId, 1U) - 0.5F;
-      if (sil_step > best_at_end[start_t + 1U].score) {
-        best_at_end[start_t + 1U].score = sil_step;
-        best_at_end[start_t + 1U].prev_end_frame = static_cast<std::ptrdiff_t>(start_t);
-        best_at_end[start_t + 1U].word_idx = std::numeric_limits<std::size_t>::max();
+    };
+
+    auto relax_next = [&](std::uint32_t sid, float sc, std::uint32_t start_f) {
+      if (next_score[sid] <= kNegInf * 0.5F) {
+        next_active.push_back(sid);
+        next_score[sid] = sc;
+        next_start[sid] = start_f;
+      } else if (sc > next_score[sid]) {
+        next_score[sid] = sc;
+        next_start[sid] = start_f;
+      }
+    };
+
+    for (std::size_t t = 0U; t < T; ++t) {
+      // 1. Transitions out of word-boundary at frame t: silence skip & word starts
+      if (best_at_end[t].score > kNegInf * 0.5F) {
+        const float wb_sc = best_at_end[t].score;
+        const float sil_step = wb_sc + emit_at(t, PhonemeInventory::kSilenceId, 1U) - 0.5F;
+        if (sil_step > best_at_end[t + 1U].score) {
+          best_at_end[t + 1U].score = sil_step;
+          best_at_end[t + 1U].prev_end_frame = static_cast<std::ptrdiff_t>(t);
+          best_at_end[t + 1U].word_idx = std::numeric_limits<std::size_t>::max();
+        }
+        const auto t_u32 = static_cast<std::uint32_t>(t);
+        for (const auto& [cpid, cnode] : trie_[0].children) {
+          relax_cur(cnode * static_cast<std::uint32_t>(PhonemeHmm::kStates),
+                    wb_sc + emit_at(t, cpid, 0U), t_u32);
+        }
       }
 
-      // Score candidate lexicon words starting at `start_t`
-      struct Cand {
-        std::size_t w_idx;
-        std::size_t end_t;
-        float score;
-      };
-      std::vector<Cand> cands;
-      cands.reserve(lexicon_.size());
-
-      const std::size_t max_word_frames = std::min<std::size_t>(T - start_t, 120U);
-      for (std::size_t w = 0U; w < lexicon_.size(); ++w) {
-        const auto& entry = lexicon_[w];
-        const std::size_t M = entry.phonemes.size();
-        const std::size_t S = M * PhonemeHmm::kStates;
-        if (M == 0U || max_word_frames < M) continue;
-
-        single_dp_prev.assign(S, kNegInf);
-        single_dp_cur.assign(S, kNegInf);
-        single_dp_prev[0] = emit_at(start_t, entry.phonemes[0], 0U);
-
-        float best_exit_score = kNegInf;
-        std::size_t best_end_t = start_t + M;
-
-        const std::size_t max_dt = std::min<std::size_t>(max_word_frames, M * 20U + 4U);
-        for (std::size_t dt = 1U; dt < max_dt; ++dt) {
-          std::fill(single_dp_cur.begin(), single_dp_cur.end(), kNegInf);
-          const std::size_t t = start_t + dt;
-          for (std::size_t s = 0U; s < S; ++s) {
-            const std::uint16_t pid = entry.phonemes[s / PhonemeHmm::kStates];
-            const std::size_t st = s % PhonemeHmm::kStates;
-            float best = single_dp_prev[s] + model_.GetHmm(pid).log_self_loop[st];
-            if (s > 0U) {
-              const std::uint16_t ppid = entry.phonemes[(s - 1U) / PhonemeHmm::kStates];
-              const std::size_t pst = (s - 1U) % PhonemeHmm::kStates;
-              best = std::max(best, single_dp_prev[s - 1U] + model_.GetHmm(ppid).log_advance[pst]);
-            }
-            single_dp_cur[s] = best + emit_at(t, pid, st);
+      // 2. Check terminal word exits at frame t into best_at_end[t + 1]
+      for (const std::uint32_t sid : cur_active) {
+        const std::uint32_t u = sid / static_cast<std::uint32_t>(PhonemeHmm::kStates);
+        const std::uint32_t st = sid % static_cast<std::uint32_t>(PhonemeHmm::kStates);
+        if (st == PhonemeHmm::kStates - 1U && trie_[u].terminal_word_idx >= 0) {
+          const auto w_idx = static_cast<std::size_t>(trie_[u].terminal_word_idx);
+          const float finish =
+              cur_score[sid] + cfg.word_insertion_penalty + lexicon_[w_idx].lm_log_prior;
+          if (finish > best_at_end[t + 1U].score) {
+            best_at_end[t + 1U].score = finish;
+            best_at_end[t + 1U].prev_end_frame = static_cast<std::ptrdiff_t>(cur_start[sid]);
+            best_at_end[t + 1U].word_idx = w_idx;
           }
-          single_dp_prev.swap(single_dp_cur);
-          if (single_dp_prev[S - 1U] > kNegInf * 0.5F) {
-            const float finish = best_at_end[start_t].score + single_dp_prev[S - 1U] +
-                                 cfg.word_insertion_penalty + entry.lm_log_prior;
-            // Normalized length-adjusted comparison when selecting optimal end frame for this word
-            const float avg_cmp = single_dp_prev[S - 1U] / static_cast<float>(dt + 1U);
-            const float best_avg = (best_exit_score <= kNegInf * 0.5F)
-                                       ? kNegInf
-                                       : (best_exit_score - best_at_end[start_t].score -
-                                          cfg.word_insertion_penalty - entry.lm_log_prior) /
-                                             static_cast<float>(best_end_t - start_t);
-            if (avg_cmp > best_avg) {
-              best_exit_score = finish;
-              best_end_t = t + 1U;
-            }
-            if (finish > best_at_end[t + 1U].score) {
-              best_at_end[t + 1U].score = finish;
-              best_at_end[t + 1U].prev_end_frame = static_cast<std::ptrdiff_t>(start_t);
-              best_at_end[t + 1U].word_idx = w;
+        }
+      }
+
+      // 3. Beam-prune active trie states & expand to frame t + 1
+      if (t + 1U < T) {
+        if (cur_active.size() > max_beam) {
+          std::nth_element(cur_active.begin(),
+                           cur_active.begin() + static_cast<std::ptrdiff_t>(max_beam),
+                           cur_active.end(),
+                           [&](std::uint32_t a, std::uint32_t b) {
+                             return cur_score[a] > cur_score[b];
+                           });
+          for (std::size_t i = max_beam; i < cur_active.size(); ++i) {
+            cur_score[cur_active[i]] = kNegInf;
+          }
+          cur_active.resize(max_beam);
+        }
+
+        for (const std::uint32_t sid : cur_active) {
+          const float sc = cur_score[sid];
+          const std::uint32_t start_f = cur_start[sid];
+          cur_score[sid] = kNegInf;
+
+          // Respect bounded single-word frame limit (120 frames)
+          if (t + 1U - start_f >= 120U) {
+            continue;
+          }
+
+          const std::uint32_t u = sid / static_cast<std::uint32_t>(PhonemeHmm::kStates);
+          const std::uint32_t st = sid % static_cast<std::uint32_t>(PhonemeHmm::kStates);
+          const std::uint16_t pid = trie_[u].phoneme_id;
+          const auto& hmm = model_.GetHmm(pid);
+
+          // Self-loop on (u, st)
+          relax_next(sid, sc + hmm.log_self_loop[st] + emit_at(t + 1U, pid, st), start_f);
+
+          if (st + 1U < PhonemeHmm::kStates) {
+            // Advance within phoneme (st -> st + 1)
+            relax_next(sid + 1U, sc + hmm.log_advance[st] + emit_at(t + 1U, pid, st + 1U),
+                       start_f);
+          } else {
+            // Exit phoneme into trie children (u -> child, st = 0)
+            const float exit_sc = sc + hmm.log_advance[PhonemeHmm::kStates - 1U];
+            for (const auto& [cpid, cnode] : trie_[u].children) {
+              relax_next(cnode * static_cast<std::uint32_t>(PhonemeHmm::kStates),
+                         exit_sc + emit_at(t + 1U, cpid, 0U), start_f);
             }
           }
         }
+        cur_active.clear();
+        cur_score.swap(next_score);
+        cur_start.swap(next_start);
+        cur_active.swap(next_active);
+      } else {
+        for (const std::uint32_t sid : cur_active) {
+          cur_score[sid] = kNegInf;
+        }
+        cur_active.clear();
       }
     }
 

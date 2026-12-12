@@ -40,6 +40,7 @@ enum class DbBlockType : std::uint16_t {
   // GRAMMAR & SENTENCE
   GrammarRuleEntry = 0x1401,
   SentencePatternEntry = 0x1402,
+  GrammarLookupEntry = 0x1403,
 
   // SEMANTICS
   SemanticSenseEntry = 0x1501,
@@ -216,6 +217,7 @@ struct MorphLookupEntry {
 };
 
 struct GrammarRecord {
+  // V1 core fields (preserved for backward compatibility)
   std::string grammar_id;
   std::string language;       // en | hi | hinglish
   std::string category;       // nouns | verbs | postpositions | tenses | agreement | exceptions ...
@@ -228,9 +230,28 @@ struct GrammarRecord {
   std::string exception_note;
   std::string source_id;
   bool verified{true};
+
+  // V2 expanded fields (Grammar Database Expansion v1)
+  std::string subcategory;
+  std::string script;         // Latin | Devanagari | Mixed
+  std::vector<std::string> applicable_pos;
+  std::vector<std::string> required_features;
+  std::string word_order_constraints;
+  std::string agreement_conditions;
+  std::vector<std::string> vocabulary_dependencies;
+  std::vector<std::string> morphology_dependencies;
+  std::vector<std::string> positive_examples;
+  std::vector<std::string> negative_examples;
+  std::vector<std::string> exception_cases;
+  std::vector<std::string> related_rule_ids;
+  std::string verification_status{"verified"};
+  float confidence{1.0F};
+  std::uint16_t schema_version{2};
+  bool is_synthetic{false};
 };
 
 struct SentencePatternRecord {
+  // V1 core fields (preserved for backward compatibility)
   std::string pattern_id;
   std::string language;
   std::string sentence_type;  // question | statement | command | negative | conditional | complex
@@ -241,6 +262,26 @@ struct SentencePatternRecord {
   std::string equivalent_concept_id;
   std::string source_id;
   bool is_synthetic{false};
+
+  // V2 expanded fields (Grammar Database Expansion v1)
+  std::string script;         // Latin | Devanagari | Mixed
+  std::vector<std::string> phrase_structures;
+  std::string clause_structure;
+  std::string subject_predicate_pattern;
+  std::vector<std::string> agreement_rules;
+  std::string word_order_rules;
+  std::vector<std::string> related_grammar_ids;
+  std::vector<std::string> examples;
+  std::string verification_status{"verified"};
+  float confidence{1.0F};
+  std::uint16_t schema_version{2};
+};
+
+struct GrammarLookupEntry {
+  std::string lookup_key;
+  std::string match_kind;     // category | subcategory | pos | pattern_token | sentence_type | word_order
+  std::string language;       // en | hi | hinglish
+  std::vector<std::string> record_ids;
 };
 
 struct SemanticRecord {

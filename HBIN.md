@@ -23,7 +23,7 @@ HBIN is FRIDAY's custom self-verifying, explicitly serialized little-endian bina
 
 ### 1.3 Versioning Philosophy
 - **Container Schema Version**: Stored in the 32-byte `FileHeader` as `schema_major` (`1`) and `schema_minor` (`0`). `ParseFileHeader` rejects files where `schema_major != kSchemaMajor`.
-- **Per-Block Record Version**: Stored in the 20-byte `BlockHeader` as `block_version`. Currently supported versions in `hbin_format.cpp` are `kBlockVersionV1 = 1` and `kBlockVersionV2 = 2`. Parsers (`DecodeLexical`, `DecodeRuntimeConfig`) preserve V1 decoding alongside V2 so legacy binaries remain readable during upgrades.
+- **Per-Block Record Version**: Stored in the 20-byte `BlockHeader` as `block_version`. Currently supported versions in `hbin_format.cpp` are `kBlockVersionV1 = 1` and `kBlockVersionV2 = 2`. Parsers (`DecodeLexical`, `DecodeMorphology`, `DecodeGrammar`, `DecodeSentencePattern`, `DecodeRuntimeConfig`) preserve V1 decoding alongside V2 so legacy binaries remain readable during upgrades.
 
 ---
 
@@ -140,8 +140,8 @@ Total serialized block size = `20 + block_header.payload_length`.
   - CORE: `0x1001` `ManifestEntry`, `0x1002` `SchemaEntry`, `0x1003` `VersionEntry`, `0x1004` `IntegrityEntry`, `0x1005` `EntityEntry`, `0x1006` `RelationEntry`
   - ALPHABET: `0x1101` `CharacterEntry`, `0x1102` `PhoneticUnitEntry`, `0x1103` `GraphemeEntry`
   - VOCABULARY: `0x1201` `LexicalEntry` (`kBlockVersionV1` or `kBlockVersionV2`), `0x1202` `WordFormEntry`, `0x1203` `FrequencyEntry`, `0x1204` `SpellingVariantEntry`, `0x1205` `AbbreviationEntry`, `0x1206` `VocabLookupEntry`
-  - MORPHOLOGY: `0x1301` `MorphemeEntry`, `0x1302` `InflectionPatternEntry`, `0x1303` `WordFormationEntry`
-  - GRAMMAR/SENTENCE: `0x1401` `GrammarRuleEntry`, `0x1402` `SentencePatternEntry`
+  - MORPHOLOGY: `0x1301` `MorphemeEntry` (`kBlockVersionV1` or `kBlockVersionV2`), `0x1302` `InflectionPatternEntry`, `0x1303` `WordFormationEntry`, `0x1304` `MorphLookupEntry`
+  - GRAMMAR/SENTENCE: `0x1401` `GrammarRuleEntry` (`kBlockVersionV1` or `kBlockVersionV2`), `0x1402` `SentencePatternEntry` (`kBlockVersionV1` or `kBlockVersionV2`), `0x1403` `GrammarLookupEntry`
   - SEMANTICS: `0x1501` `SemanticSenseEntry`, `0x1502` `SemanticRelationEntry`, `0x1503` `ConceptEntry`, `0x1504` `FigurativeEntry`
   - INTENT/DIALOGUE/CONTEXT/MULTILINGUAL/PRAGMATICS/RESPONSE: `0x1601` `IntentEntry`, `0x1701` `DialogueTurnEntry`, `0x1801` `ContextRuleEntry`, `0x1901` `MultilingualEntry`, `0x1A01` `PragmaticEntry`, `0x1B01` `ResponseKnowledgeEntry`
   - TRAINING/PROVENANCE: `0x1C01` `DatasetSampleEntry`, `0x1C02` `DatasetManifestEntry`, `0x1C03` `DatasetStatsEntry`, `0x1C04` `ProvenanceEntry`
@@ -198,7 +198,7 @@ Total serialized block size = `20 + block_header.payload_length`.
 | Directory | Contents | File Count | Verification Scope |
 |---|---|---|---|
 | `RULES/` | `REGISTRY/` (manifest, index, version, integrity) + 9 rule categories (`CORE`, `SAFETY`, `PRIVACY_SECURITY`, `PERSONALITY`, `LANGUAGE`, `VOICE`, `AI_ENGINE`, `MEMORY`, `SYSTEM`). | `40` `.hbin` files (`92` rules) | `RULES/REGISTRY/rules_integrity.hbin` (size, counts, CRCs, SHA-256). |
-| `DATABASE/CONVERSATIONAL/` | 16 data/index subdirectories (`CORE`, `ALPHABET`, `VOCABULARY`, `MORPHOLOGY`, `GRAMMAR`, `SENTENCE`, `SEMANTICS`, `INTENT`, `DIALOGUE`, `CONTEXT`, `MULTILINGUAL`, `PRAGMATICS`, `RESPONSE`, `TRAINING_DATA`, `INDEX`, `SYSTEM`), plus `CACHE/`, `BACKUP/`, and `TRANSACTIONS/database.wal`. | `149` `.hbin` files | `CORE/database_integrity.hbin` (size, counts, CRCs, SHA-256). |
+| `DATABASE/CONVERSATIONAL/` | 16 data/index subdirectories (`CORE`, `ALPHABET`, `VOCABULARY`, `MORPHOLOGY`, `GRAMMAR`, `SENTENCE`, `SEMANTICS`, `INTENT`, `DIALOGUE`, `CONTEXT`, `MULTILINGUAL`, `PRAGMATICS`, `RESPONSE`, `TRAINING_DATA`, `INDEX`, `SYSTEM`), plus `CACHE/`, `BACKUP/`, and `TRANSACTIONS/database.wal`. | `152` `.hbin` files (`151` indexed, `6,078` records) | `CORE/database_integrity.hbin` (size, counts, CRCs, SHA-256). |
 | `config/` | `source/friday_config.jsonl`, `schema/friday_config_schema.json`, `runtime/friday.hbin`. | `1` `.hbin` file | `FileHeader` + `BlockHeader` CRC32, `DbFileType::DbConfig`, `RuntimeConfigEntry` + schema rules. |
 
 Source datasets (`DATABASE/SOURCE_DATA/`) and source configuration (`config/source/`) are strictly separated from runtime `.hbin` binaries and are not shipped inside APK assets.
@@ -210,7 +210,7 @@ Source datasets (`DATABASE/SOURCE_DATA/`) and source configuration (`config/sour
 - **CRC32 (`0xEDB88320`)**: Computed independently on FileHeader `[0..23]`, full file payload `[32..]`, and every individual `HBLK` block payload `[20..]`.
 - **SHA-256 (`ComputeSha256`)**: Full-file cryptographic digest checked by `RulesManager::VerifyAllIntegrity()` and `IntegrityManager::LoadAndVerify()` against signed/sealed registry entries.
 - **Write-Ahead Log (`TransactionManager`)**: Writes `BEGIN|tx_id|rel_path`, `COMMIT|tx_id`, or `ROLLBACK|tx_id` to `DATABASE/CONVERSATIONAL/TRANSACTIONS/database.wal` before and after multi-file database updates (`IncrementalImportVocabulary`, `ImportVocabularyBatch`).
-- **Schema Compatibility & Migrations (`SchemaMigrationManager`)**: Validates `hbin_schema_major == 1`, supports migrating `LexicalRecord` V1 (`kBlockVersionV1`) blocks to V2 (`kBlockVersionV2`) and `RuntimeConfig` V1 blocks forward with deterministic defaults for newly added optional fields.
+- **Schema Compatibility & Migrations (`SchemaMigrationManager`)**: Validates `hbin_schema_major == 1`, supports migrating `LexicalRecord`, `MorphologyRecord`, `GrammarRecord`, and `SentencePatternRecord` V1 (`kBlockVersionV1`) blocks to V2 (`kBlockVersionV2`) and `RuntimeConfig` V1 blocks forward with deterministic defaults for newly added optional fields.
 
 ---
 
@@ -229,7 +229,7 @@ Source datasets (`DATABASE/SOURCE_DATA/`) and source configuration (`config/sour
 ## 8. Creating, Updating & Compiling HBIN Files
 
 - **Rules**: Author/verify via `tools/build_rules_hbin.py` (which obeys exact `<4sHHHHIQ` + `<4sHHIII` packing) and validate with `friday_rules_tests`.
-- **Conversational DB**: Edit datasets under `DATABASE/SOURCE_DATA/`, then compile via `dataset_pipeline_cli DATABASE/SOURCE_DATA DATABASE/CONVERSATIONAL` and verify with `conversational_db_tests` and `vocab_db_tests`.
+- **Conversational DB**: Edit datasets under `DATABASE/SOURCE_DATA/`, then compile via `dataset_pipeline_cli DATABASE/SOURCE_DATA DATABASE/CONVERSATIONAL` and verify with `conversational_db_tests`, `vocab_db_tests`, `morphology_db_tests`, and `grammar_db_tests`.
 - **Runtime Configuration**: Edit `config/source/friday_config.jsonl`, verify against `config/schema/friday_config_schema.json`, and compile via `friday_config_cli config/source/friday_config.jsonl config/runtime/friday.hbin`, then verify with `config_tests`.
 
 ### Backward-Compatibility Rules for Developers

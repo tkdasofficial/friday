@@ -102,6 +102,10 @@ class SchemaMigrationManager {
       std::span<const std::uint8_t> block_bytes) const;
   [[nodiscard]] core::Result<std::vector<std::uint8_t>> MigrateMorphologyBlockV1ToV2(
       std::span<const std::uint8_t> block_bytes) const;
+  [[nodiscard]] core::Result<std::vector<std::uint8_t>> MigrateGrammarBlockV1ToV2(
+      std::span<const std::uint8_t> block_bytes) const;
+  [[nodiscard]] core::Result<std::vector<std::uint8_t>> MigrateSentencePatternBlockV1ToV2(
+      std::span<const std::uint8_t> block_bytes) const;
 };
 
 class DatabaseManager {

@@ -147,18 +147,109 @@ using MorphologyDatabaseManager = MorphologyManager;
 
 namespace friday::grammar {
 
+struct GrammaticalRelation {
+  std::string relation_type;
+  std::string token;
+  std::string head_token;
+  std::string pos;
+  std::string features;
+};
+
+struct GrammarLanguageCounts {
+  std::uint32_t total_rules{0};
+  std::uint32_t english_rules{0};
+  std::uint32_t hindi_rules{0};
+  std::uint32_t hinglish_rules{0};
+  std::uint32_t total_patterns{0};
+};
+
+struct GrammarAnalysisResult {
+  std::string sentence;
+  std::string normalized_sentence;
+  std::string detected_language;
+  std::string detected_script;
+  std::string detected_sentence_type;
+  std::string detected_word_order;
+  bool valid_structure{false};
+  bool agreement_passed{false};
+  bool word_order_valid{true};
+  bool used_fallback{false};
+  std::vector<GrammaticalRelation> relations;
+  std::vector<std::string> structural_issues;
+  std::vector<std::string> linked_word_ids;
+  std::vector<std::string> linked_morph_ids;
+  std::vector<database::GrammarRecord> applicable_rules;
+  std::vector<database::SentencePatternRecord> matched_patterns;
+  float confidence{1.0F};
+};
+
 class GrammarManager {
  public:
-  explicit GrammarManager(database::DatabaseManager& db) noexcept : db_(db) {}
+  explicit GrammarManager(database::DatabaseManager& db) noexcept
+      : db_(db), vocab_mgr_(db), morph_mgr_(db) {}
 
+  // Existing backward-compatible APIs
   [[nodiscard]] core::Result<std::vector<database::GrammarRecord>> GetRulesForLanguage(
       const std::string& language, const std::string& category = "");
   [[nodiscard]] core::Result<std::vector<database::SentencePatternRecord>> GetSentencePatterns(
       const std::string& language, const std::string& sentence_type = "");
 
+  // Expanded Grammar Database APIs (Phase 3)
+  [[nodiscard]] core::Result<database::GrammarRecord> LookupGrammarRule(
+      const std::string& grammar_id);
+  [[nodiscard]] core::Result<database::SentencePatternRecord> LookupSentencePattern(
+      const std::string& pattern_id);
+  [[nodiscard]] core::Result<std::vector<database::GrammarRecord>> LookupByLanguage(
+      const std::string& language, std::size_t max_results = 0);
+  [[nodiscard]] core::Result<std::vector<database::GrammarRecord>> LookupByCategory(
+      const std::string& category_or_subcategory,
+      const std::string& language_hint = "",
+      std::size_t max_results = 0);
+  [[nodiscard]] core::Result<std::vector<database::GrammarRecord>> LookupByPattern(
+      const std::string& pattern_token,
+      const std::string& language_hint = "",
+      std::size_t max_results = 0);
+  [[nodiscard]] core::Result<std::vector<database::GrammarRecord>> GetRelatedRules(
+      const std::string& rule_or_pattern_id);
+
+  [[nodiscard]] core::Result<GrammarAnalysisResult> ValidateSentenceStructure(
+      const std::string& sentence, const std::string& language_hint = "");
+  [[nodiscard]] core::Result<GrammarAnalysisResult> AnalyzeGrammaticalRelations(
+      const std::string& sentence, const std::string& language_hint = "");
+  [[nodiscard]] core::Result<GrammarAnalysisResult> CheckAgreement(
+      const std::string& sentence, const std::string& language_hint = "");
+  [[nodiscard]] core::Result<std::vector<database::GrammarRecord>> GetApplicableRules(
+      const std::string& sentence, const std::string& language_hint = "");
+
+  [[nodiscard]] GrammarLanguageCounts GetLanguageCounts() const;
+  void InvalidateLookupCache() noexcept;
+
  private:
+  void EnsureLookupIndexLoaded() const;
+  [[nodiscard]] core::Result<std::vector<database::GrammarRecord>> FetchGrammarIds(
+      const std::vector<std::string>& grammar_ids,
+      const std::string& language_hint,
+      std::size_t max_results = 0);
+  [[nodiscard]] core::Result<GrammarAnalysisResult> AnalyzeInternal(
+      const std::string& sentence,
+      const std::string& language_hint,
+      bool include_rules_and_patterns);
+
   database::DatabaseManager& db_;
+  vocabulary::VocabularyManager vocab_mgr_;
+  morphology::MorphologyManager morph_mgr_;
+  mutable std::mutex lookup_mutex_;
+  mutable bool lookup_loaded_{false};
+  mutable bool has_lookup_index_file_{false};
+  mutable std::unordered_map<std::string, std::vector<std::string>> category_map_;
+  mutable std::unordered_map<std::string, std::vector<std::string>> subcategory_map_;
+  mutable std::unordered_map<std::string, std::vector<std::string>> pos_map_;
+  mutable std::unordered_map<std::string, std::vector<std::string>> pattern_token_map_;
+  mutable std::unordered_map<std::string, std::vector<std::string>> sentence_type_map_;
+  mutable std::unordered_map<std::string, std::vector<std::string>> word_order_map_;
 };
+
+using GrammarDatabaseManager = GrammarManager;
 
 }  // namespace friday::grammar
 

@@ -480,6 +480,100 @@ database::MorphologyRecord ParseMorphologyFromJson(const JsonValue& j) {
   return r;
 }
 
+database::GrammarRecord ParseGrammarFromJson(const JsonValue& j) {
+  database::GrammarRecord r{};
+  r.grammar_id = j.Field("grammar_id").AsString();
+  r.language = j.Field("language").AsString();
+  r.category = j.Field("category").AsString();
+  r.subcategory = j.Field("subcategory").AsString(r.category);
+  r.script = j.Field("script").AsString();
+  if (r.script.empty()) {
+    r.script = (r.language == "hi") ? "Devanagari" : "Latin";
+  }
+  r.title = j.Field("title").AsString();
+  r.rule_statement = j.Field("rule_statement").AsString();
+  r.structure_pattern = j.Field("structure_pattern").AsString();
+  r.applicable_pos = j.Field("applicable_pos").AsStringArray();
+  r.required_features = j.Field("required_features").AsStringArray();
+  r.word_order_constraints = j.Field("word_order_constraints").AsString();
+  r.agreement_conditions = j.Field("agreement_conditions").AsString();
+  r.vocabulary_dependencies = j.Field("vocabulary_dependencies").AsStringArray();
+  r.morphology_dependencies = j.Field("morphology_dependencies").AsStringArray();
+
+  r.positive_example = j.Field("positive_example").AsString();
+  r.positive_examples = j.Field("positive_examples").AsStringArray();
+  if (r.positive_example.empty() && !r.positive_examples.empty()) {
+    r.positive_example = r.positive_examples.front();
+  }
+  if (r.positive_examples.empty() && !r.positive_example.empty()) {
+    r.positive_examples.push_back(r.positive_example);
+  }
+
+  r.negative_example = j.Field("negative_example").AsString();
+  r.negative_examples = j.Field("negative_examples").AsStringArray();
+  if (r.negative_example.empty() && !r.negative_examples.empty()) {
+    r.negative_example = r.negative_examples.front();
+  }
+  if (r.negative_examples.empty() && !r.negative_example.empty()) {
+    r.negative_examples.push_back(r.negative_example);
+  }
+
+  r.correction_example = j.Field("correction_example").AsString();
+  r.exception_note = j.Field("exception_note").AsString();
+  r.exception_cases = j.Field("exception_cases").AsStringArray();
+  if (r.exception_note.empty() && !r.exception_cases.empty()) {
+    r.exception_note = r.exception_cases.front();
+  }
+  if (r.exception_cases.empty() && !r.exception_note.empty()) {
+    r.exception_cases.push_back(r.exception_note);
+  }
+
+  r.related_rule_ids = j.Field("related_rule_ids").AsStringArray();
+  r.source_id = j.Field("source_id").AsString();
+  r.verified = j.Field("verified").AsBool(true);
+  r.is_synthetic = j.Field("is_synthetic").AsBool(false);
+  r.verification_status = j.Field("verification_status")
+                              .AsString(r.is_synthetic ? "synthetic_verified"
+                                                       : (r.verified ? "verified" : "unverified"));
+  r.confidence = static_cast<float>(j.Field("confidence").AsDouble(1.0));
+  r.schema_version = static_cast<std::uint16_t>(j.Field("schema_version").AsUInt(2));
+  return r;
+}
+
+database::SentencePatternRecord ParseSentencePatternFromJson(const JsonValue& j) {
+  database::SentencePatternRecord r{};
+  r.pattern_id = j.Field("pattern_id").AsString();
+  r.language = j.Field("language").AsString();
+  r.script = j.Field("script").AsString();
+  if (r.script.empty()) {
+    r.script = (r.language == "hi") ? "Devanagari" : "Latin";
+  }
+  r.sentence_type = j.Field("sentence_type").AsString();
+  r.pattern_template = j.Field("pattern_template").AsString();
+  r.word_order = j.Field("word_order").AsString();
+  r.phrase_structures = j.Field("phrase_structures").AsStringArray();
+  r.clause_structure = j.Field("clause_structure").AsString();
+  r.subject_predicate_pattern = j.Field("subject_predicate_pattern").AsString();
+  r.agreement_rules = j.Field("agreement_rules").AsStringArray();
+  r.word_order_rules = j.Field("word_order_rules").AsString();
+  r.dependency_notes = j.Field("dependency_notes").AsString();
+  r.related_grammar_ids = j.Field("related_grammar_ids").AsStringArray();
+
+  r.example = j.Field("example").AsString();
+  r.examples = j.Field("examples").AsStringArray();
+  if (r.example.empty() && !r.examples.empty()) r.example = r.examples.front();
+  if (r.examples.empty() && !r.example.empty()) r.examples.push_back(r.example);
+
+  r.equivalent_concept_id = j.Field("equivalent_concept_id").AsString();
+  r.source_id = j.Field("source_id").AsString();
+  r.is_synthetic = j.Field("is_synthetic").AsBool(false);
+  r.verification_status =
+      j.Field("verification_status").AsString(r.is_synthetic ? "synthetic_verified" : "verified");
+  r.confidence = static_cast<float>(j.Field("confidence").AsDouble(1.0));
+  r.schema_version = static_cast<std::uint16_t>(j.Field("schema_version").AsUInt(2));
+  return r;
+}
+
 }  // namespace
 
 core::Result<std::vector<database::CharacterRecord>>
@@ -596,6 +690,36 @@ core::Result<std::vector<database::MorphologyRecord>> DatasetImporter::ImportMor
     records.push_back(ParseMorphologyFromJson(j));
   }
   return core::Result<std::vector<database::MorphologyRecord>>::Ok(std::move(records));
+}
+
+core::Result<std::vector<database::GrammarRecord>> DatasetImporter::ImportGrammarJsonlFile(
+    const std::filesystem::path& jsonl_path) {
+  auto rows = ReadJsonlFile(jsonl_path);
+  if (!rows.ok()) {
+    return core::Result<std::vector<database::GrammarRecord>>::Error(rows.status.code,
+                                                                     rows.status.message);
+  }
+  std::vector<database::GrammarRecord> records;
+  records.reserve(rows.value.size());
+  for (const auto& j : rows.value) {
+    records.push_back(ParseGrammarFromJson(j));
+  }
+  return core::Result<std::vector<database::GrammarRecord>>::Ok(std::move(records));
+}
+
+core::Result<std::vector<database::SentencePatternRecord>>
+DatasetImporter::ImportSentencePatternsJsonlFile(const std::filesystem::path& jsonl_path) {
+  auto rows = ReadJsonlFile(jsonl_path);
+  if (!rows.ok()) {
+    return core::Result<std::vector<database::SentencePatternRecord>>::Error(rows.status.code,
+                                                                             rows.status.message);
+  }
+  std::vector<database::SentencePatternRecord> records;
+  records.reserve(rows.value.size());
+  for (const auto& j : rows.value) {
+    records.push_back(ParseSentencePatternFromJson(j));
+  }
+  return core::Result<std::vector<database::SentencePatternRecord>>::Ok(std::move(records));
 }
 
 core::Result<std::vector<database::LexicalRecord>> DatasetImporter::ImportVocabularyTsvFile(
@@ -781,25 +905,28 @@ core::Result<SourceBundle> DatasetImporter::ImportSourceDirectory(
     }
   }
 
-  // 4. Grammar JSONL
+  // 4. Grammar JSONL (baseline + expanded EN/HI/Hinglish datasets)
   {
-    auto rows = ReadJsonlFile(source_root / "grammar" / "grammar_rules.jsonl");
-    if (!rows.ok()) return core::Result<SourceBundle>::Error(rows.status.code, rows.status.message);
-    for (const auto& j : rows.value) {
-      database::GrammarRecord r{};
-      r.grammar_id = j.Field("grammar_id").AsString();
-      r.language = j.Field("language").AsString();
-      r.category = j.Field("category").AsString();
-      r.title = j.Field("title").AsString();
-      r.rule_statement = j.Field("rule_statement").AsString();
-      r.structure_pattern = j.Field("structure_pattern").AsString();
-      r.positive_example = j.Field("positive_example").AsString();
-      r.negative_example = j.Field("negative_example").AsString();
-      r.correction_example = j.Field("correction_example").AsString();
-      r.exception_note = j.Field("exception_note").AsString();
-      r.source_id = j.Field("source_id").AsString();
-      r.verified = j.Field("verified").AsBool(true);
-      bundle.grammar.push_back(std::move(r));
+    auto base_gram = ImportGrammarJsonlFile(source_root / "grammar" / "grammar_rules.jsonl");
+    if (!base_gram.ok()) {
+      return core::Result<SourceBundle>::Error(base_gram.status.code, base_gram.status.message);
+    }
+    bundle.grammar = std::move(base_gram.value);
+
+    for (const char* fname : {"english_grammar.jsonl", "hindi_grammar.jsonl",
+                              "hinglish_grammar.jsonl", "custom_grammar.jsonl"}) {
+      const auto jsonl_path = source_root / "grammar" / fname;
+      std::error_code ec;
+      if (std::filesystem::exists(jsonl_path, ec)) {
+        auto extra = ImportGrammarJsonlFile(jsonl_path);
+        if (!extra.ok()) {
+          return core::Result<SourceBundle>::Error(extra.status.code, extra.status.message);
+        }
+        bundle.grammar.reserve(bundle.grammar.size() + extra.value.size());
+        for (auto& rec : extra.value) {
+          bundle.grammar.push_back(std::move(rec));
+        }
+      }
     }
   }
 
@@ -851,18 +978,7 @@ core::Result<SourceBundle> DatasetImporter::ImportSourceDirectory(
     for (const auto& j : rows.value) {
       const std::string kind = j.Field("kind").AsString();
       if (kind == "sentence_pattern") {
-        database::SentencePatternRecord r{};
-        r.pattern_id = j.Field("pattern_id").AsString();
-        r.language = j.Field("language").AsString();
-        r.sentence_type = j.Field("sentence_type").AsString();
-        r.pattern_template = j.Field("pattern_template").AsString();
-        r.word_order = j.Field("word_order").AsString();
-        r.dependency_notes = j.Field("dependency_notes").AsString();
-        r.example = j.Field("example").AsString();
-        r.equivalent_concept_id = j.Field("equivalent_concept_id").AsString();
-        r.source_id = j.Field("source_id").AsString();
-        r.is_synthetic = j.Field("is_synthetic").AsBool(false);
-        bundle.sentence_patterns.push_back(std::move(r));
+        bundle.sentence_patterns.push_back(ParseSentencePatternFromJson(j));
       } else if (kind == "intent") {
         database::IntentRecord r{};
         r.intent_id = j.Field("intent_id").AsString();
@@ -933,6 +1049,22 @@ core::Result<SourceBundle> DatasetImporter::ImportSourceDirectory(
         r.source_id = j.Field("source_id").AsString();
         r.is_synthetic = j.Field("is_synthetic").AsBool(false);
         bundle.response_knowledge.push_back(std::move(r));
+      }
+    }
+  }
+
+  // 7b. Expanded Sentence Patterns JSONL (under grammar/)
+  for (const char* fname : {"sentence_patterns.jsonl", "custom_sentence_patterns.jsonl"}) {
+    const auto sp_path = source_root / "grammar" / fname;
+    std::error_code ec;
+    if (std::filesystem::exists(sp_path, ec)) {
+      auto extra = ImportSentencePatternsJsonlFile(sp_path);
+      if (!extra.ok()) {
+        return core::Result<SourceBundle>::Error(extra.status.code, extra.status.message);
+      }
+      bundle.sentence_patterns.reserve(bundle.sentence_patterns.size() + extra.value.size());
+      for (auto& rec : extra.value) {
+        bundle.sentence_patterns.push_back(std::move(rec));
       }
     }
   }

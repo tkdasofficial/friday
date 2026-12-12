@@ -419,6 +419,8 @@ int main(int argc, char** argv) {
     r_bad_mrp.morphology_dependencies = {"MRP-DOES-NOT-EXIST"};
 
     auto r_bad_grm = MakeBaseGrammar("GRM-BAD-GRM");
+    r_bad_grm.subcategory = "bad_grm_fk";
+    r_bad_grm.title = "Broken Grammar FK Rule";
     r_bad_grm.related_rule_ids = {"GRM-DOES-NOT-EXIST"};
 
     auto r_cyc_a = MakeBaseGrammar("GRM-CYC-A");
@@ -438,7 +440,10 @@ int main(int argc, char** argv) {
     auto r_conflict = MakeBaseGrammar("GRM-CONFLICT");
     r_conflict.title = "Contradictory Unit Test Agreement Rule";
     r_conflict.rule_statement = "Singular subject MUST NOT use -s verb form.";
+    r_conflict.positive_example = "The student write clear notes.";
+    r_conflict.positive_examples = {"The student write clear notes."};
     r_conflict.negative_example = "The student writes clear notes.";
+    r_conflict.negative_examples = {"The student writes clear notes."};
 
     std::vector<friday::database::GrammarRecord> batch = {
         r_ok1,       r_bad_utf, r_bad_ver, r_bad_conf, r_bad_prov, r_bad_script,

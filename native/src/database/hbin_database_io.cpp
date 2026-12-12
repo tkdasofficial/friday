@@ -527,67 +527,235 @@ core::Result<MorphLookupEntry> HbinDatabaseCodec::DecodeMorphLookupEntry(
       });
 }
 
+core::Result<std::vector<std::uint8_t>> HbinDatabaseCodec::EncodeGrammarV1(const GrammarRecord& r) {
+  return WrapBlockVersioned(
+      DbBlockType::GrammarRuleEntry, hbin::kBlockVersionV1, [&](hbin::ByteWriter& w) {
+        const std::string& pos_ex =
+            !r.positive_example.empty() ? r.positive_example
+                                        : (!r.positive_examples.empty() ? r.positive_examples.front()
+                                                                        : std::string{});
+        const std::string& neg_ex =
+            !r.negative_example.empty() ? r.negative_example
+                                        : (!r.negative_examples.empty() ? r.negative_examples.front()
+                                                                        : std::string{});
+        const std::string& exc =
+            !r.exception_note.empty() ? r.exception_note
+                                      : (!r.exception_cases.empty() ? r.exception_cases.front()
+                                                                    : std::string{});
+        if (!w.WriteStr16(r.grammar_id) || !w.WriteStr16(r.language) ||
+            !w.WriteStr16(r.category) || !w.WriteStr16(r.title) ||
+            !w.WriteStr16(r.rule_statement) || !w.WriteStr16(r.structure_pattern) ||
+            !w.WriteStr16(pos_ex) || !w.WriteStr16(neg_ex) ||
+            !w.WriteStr16(r.correction_example) || !w.WriteStr16(exc) ||
+            !w.WriteStr16(r.source_id)) {
+          return false;
+        }
+        w.WriteU8(r.verified ? 1U : 0U);
+        return true;
+      });
+}
+
 core::Result<std::vector<std::uint8_t>> HbinDatabaseCodec::EncodeGrammar(const GrammarRecord& r) {
-  return WrapBlock(DbBlockType::GrammarRuleEntry, [&](hbin::ByteWriter& w) {
-    if (!w.WriteStr16(r.grammar_id) || !w.WriteStr16(r.language) || !w.WriteStr16(r.category) ||
-        !w.WriteStr16(r.title) || !w.WriteStr16(r.rule_statement) ||
-        !w.WriteStr16(r.structure_pattern) || !w.WriteStr16(r.positive_example) ||
-        !w.WriteStr16(r.negative_example) || !w.WriteStr16(r.correction_example) ||
-        !w.WriteStr16(r.exception_note) || !w.WriteStr16(r.source_id)) {
-      return false;
-    }
-    w.WriteU8(r.verified ? 1U : 0U);
-    return true;
-  });
+  return WrapBlockVersioned(
+      DbBlockType::GrammarRuleEntry, hbin::kBlockVersionV2, [&](hbin::ByteWriter& w) {
+        const std::string& pos_ex =
+            !r.positive_example.empty() ? r.positive_example
+                                        : (!r.positive_examples.empty() ? r.positive_examples.front()
+                                                                        : std::string{});
+        const std::string& neg_ex =
+            !r.negative_example.empty() ? r.negative_example
+                                        : (!r.negative_examples.empty() ? r.negative_examples.front()
+                                                                        : std::string{});
+        const std::string& exc =
+            !r.exception_note.empty() ? r.exception_note
+                                      : (!r.exception_cases.empty() ? r.exception_cases.front()
+                                                                    : std::string{});
+        if (!w.WriteStr16(r.grammar_id) || !w.WriteStr16(r.language) ||
+            !w.WriteStr16(r.category) || !w.WriteStr16(r.title) ||
+            !w.WriteStr16(r.rule_statement) || !w.WriteStr16(r.structure_pattern) ||
+            !w.WriteStr16(pos_ex) || !w.WriteStr16(neg_ex) ||
+            !w.WriteStr16(r.correction_example) || !w.WriteStr16(exc) ||
+            !w.WriteStr16(r.source_id)) {
+          return false;
+        }
+        w.WriteU8(r.verified ? 1U : 0U);
+        if (!w.WriteStr16(r.subcategory) || !w.WriteStr16(r.script) ||
+            !WriteVecStr(w, r.applicable_pos) || !WriteVecStr(w, r.required_features) ||
+            !w.WriteStr16(r.word_order_constraints) || !w.WriteStr16(r.agreement_conditions) ||
+            !WriteVecStr(w, r.vocabulary_dependencies) ||
+            !WriteVecStr(w, r.morphology_dependencies) || !WriteVecStr(w, r.positive_examples) ||
+            !WriteVecStr(w, r.negative_examples) || !WriteVecStr(w, r.exception_cases) ||
+            !WriteVecStr(w, r.related_rule_ids) || !w.WriteStr16(r.verification_status)) {
+          return false;
+        }
+        w.WriteU32(FloatToU32(r.confidence));
+        w.WriteU16(r.schema_version == 0U ? hbin::kBlockVersionV2 : r.schema_version);
+        w.WriteU8(r.is_synthetic ? 1U : 0U);
+        return true;
+      });
 }
 
 core::Result<GrammarRecord> HbinDatabaseCodec::DecodeGrammar(std::span<const std::uint8_t> blk) {
-  return UnwrapBlock<GrammarRecord>(blk, DbBlockType::GrammarRuleEntry,
-                                    [](hbin::ByteReader& r, GrammarRecord& out) {
-                                      std::uint8_t ver = 0;
-                                      bool ok = r.ReadStr16(out.grammar_id) &&
-                                                r.ReadStr16(out.language) &&
-                                                r.ReadStr16(out.category) &&
-                                                r.ReadStr16(out.title) &&
-                                                r.ReadStr16(out.rule_statement) &&
-                                                r.ReadStr16(out.structure_pattern) &&
-                                                r.ReadStr16(out.positive_example) &&
-                                                r.ReadStr16(out.negative_example) &&
-                                                r.ReadStr16(out.correction_example) &&
-                                                r.ReadStr16(out.exception_note) &&
-                                                r.ReadStr16(out.source_id) && r.ReadU8(ver);
-                                      out.verified = (ver != 0U);
-                                      return ok;
-                                    });
+  return UnwrapBlockVersioned<GrammarRecord>(
+      blk, DbBlockType::GrammarRuleEntry,
+      [](hbin::ByteReader& r, std::uint16_t ver_num, GrammarRecord& out) {
+        std::uint8_t ver = 0;
+        if (!r.ReadStr16(out.grammar_id) || !r.ReadStr16(out.language) ||
+            !r.ReadStr16(out.category) || !r.ReadStr16(out.title) ||
+            !r.ReadStr16(out.rule_statement) || !r.ReadStr16(out.structure_pattern) ||
+            !r.ReadStr16(out.positive_example) || !r.ReadStr16(out.negative_example) ||
+            !r.ReadStr16(out.correction_example) || !r.ReadStr16(out.exception_note) ||
+            !r.ReadStr16(out.source_id) || !r.ReadU8(ver)) {
+          return false;
+        }
+        out.verified = (ver != 0U);
+
+        if (ver_num == hbin::kBlockVersionV1) {
+          out.schema_version = 1U;
+          out.subcategory = out.category;
+          out.script = (out.language == "hi") ? "Devanagari" : "Latin";
+          if (!out.positive_example.empty()) out.positive_examples.push_back(out.positive_example);
+          if (!out.negative_example.empty()) out.negative_examples.push_back(out.negative_example);
+          if (!out.exception_note.empty()) out.exception_cases.push_back(out.exception_note);
+          out.verification_status = out.verified ? "verified" : "unverified";
+          out.confidence = 1.0F;
+          out.is_synthetic = false;
+          return true;
+        }
+
+        if (ver_num == hbin::kBlockVersionV2) {
+          std::uint32_t conf_bits = 0;
+          std::uint8_t syn = 0;
+          if (!r.ReadStr16(out.subcategory) || !r.ReadStr16(out.script) ||
+              !ReadVecStr(r, out.applicable_pos) || !ReadVecStr(r, out.required_features) ||
+              !r.ReadStr16(out.word_order_constraints) || !r.ReadStr16(out.agreement_conditions) ||
+              !ReadVecStr(r, out.vocabulary_dependencies) ||
+              !ReadVecStr(r, out.morphology_dependencies) || !ReadVecStr(r, out.positive_examples) ||
+              !ReadVecStr(r, out.negative_examples) || !ReadVecStr(r, out.exception_cases) ||
+              !ReadVecStr(r, out.related_rule_ids) || !r.ReadStr16(out.verification_status) ||
+              !r.ReadU32(conf_bits) || !r.ReadU16(out.schema_version) || !r.ReadU8(syn)) {
+            return false;
+          }
+          out.confidence = U32ToFloat(conf_bits);
+          out.is_synthetic = (syn != 0U);
+          if (out.positive_example.empty() && !out.positive_examples.empty()) {
+            out.positive_example = out.positive_examples.front();
+          }
+          if (out.negative_example.empty() && !out.negative_examples.empty()) {
+            out.negative_example = out.negative_examples.front();
+          }
+          if (out.exception_note.empty() && !out.exception_cases.empty()) {
+            out.exception_note = out.exception_cases.front();
+          }
+          return true;
+        }
+        return false;
+      });
+}
+
+core::Result<std::vector<std::uint8_t>> HbinDatabaseCodec::EncodeSentencePatternV1(
+    const SentencePatternRecord& r) {
+  return WrapBlockVersioned(
+      DbBlockType::SentencePatternEntry, hbin::kBlockVersionV1, [&](hbin::ByteWriter& w) {
+        const std::string& ex =
+            !r.example.empty() ? r.example : (!r.examples.empty() ? r.examples.front() : std::string{});
+        if (!w.WriteStr16(r.pattern_id) || !w.WriteStr16(r.language) ||
+            !w.WriteStr16(r.sentence_type) || !w.WriteStr16(r.pattern_template) ||
+            !w.WriteStr16(r.word_order) || !w.WriteStr16(r.dependency_notes) ||
+            !w.WriteStr16(ex) || !w.WriteStr16(r.equivalent_concept_id) ||
+            !w.WriteStr16(r.source_id)) {
+          return false;
+        }
+        w.WriteU8(r.is_synthetic ? 1U : 0U);
+        return true;
+      });
 }
 
 core::Result<std::vector<std::uint8_t>> HbinDatabaseCodec::EncodeSentencePattern(
     const SentencePatternRecord& r) {
-  return WrapBlock(DbBlockType::SentencePatternEntry, [&](hbin::ByteWriter& w) {
-    if (!w.WriteStr16(r.pattern_id) || !w.WriteStr16(r.language) ||
-        !w.WriteStr16(r.sentence_type) || !w.WriteStr16(r.pattern_template) ||
-        !w.WriteStr16(r.word_order) || !w.WriteStr16(r.dependency_notes) ||
-        !w.WriteStr16(r.example) || !w.WriteStr16(r.equivalent_concept_id) ||
-        !w.WriteStr16(r.source_id)) {
-      return false;
-    }
-    w.WriteU8(r.is_synthetic ? 1U : 0U);
-    return true;
-  });
+  return WrapBlockVersioned(
+      DbBlockType::SentencePatternEntry, hbin::kBlockVersionV2, [&](hbin::ByteWriter& w) {
+        const std::string& ex =
+            !r.example.empty() ? r.example : (!r.examples.empty() ? r.examples.front() : std::string{});
+        if (!w.WriteStr16(r.pattern_id) || !w.WriteStr16(r.language) ||
+            !w.WriteStr16(r.sentence_type) || !w.WriteStr16(r.pattern_template) ||
+            !w.WriteStr16(r.word_order) || !w.WriteStr16(r.dependency_notes) ||
+            !w.WriteStr16(ex) || !w.WriteStr16(r.equivalent_concept_id) ||
+            !w.WriteStr16(r.source_id)) {
+          return false;
+        }
+        w.WriteU8(r.is_synthetic ? 1U : 0U);
+        if (!w.WriteStr16(r.script) || !WriteVecStr(w, r.phrase_structures) ||
+            !w.WriteStr16(r.clause_structure) || !w.WriteStr16(r.subject_predicate_pattern) ||
+            !WriteVecStr(w, r.agreement_rules) || !w.WriteStr16(r.word_order_rules) ||
+            !WriteVecStr(w, r.related_grammar_ids) || !WriteVecStr(w, r.examples) ||
+            !w.WriteStr16(r.verification_status)) {
+          return false;
+        }
+        w.WriteU32(FloatToU32(r.confidence));
+        w.WriteU16(r.schema_version == 0U ? hbin::kBlockVersionV2 : r.schema_version);
+        return true;
+      });
 }
 
 core::Result<SentencePatternRecord> HbinDatabaseCodec::DecodeSentencePattern(
     std::span<const std::uint8_t> blk) {
-  return UnwrapBlock<SentencePatternRecord>(
-      blk, DbBlockType::SentencePatternEntry, [](hbin::ByteReader& r, SentencePatternRecord& out) {
+  return UnwrapBlockVersioned<SentencePatternRecord>(
+      blk, DbBlockType::SentencePatternEntry,
+      [](hbin::ByteReader& r, std::uint16_t ver_num, SentencePatternRecord& out) {
         std::uint8_t syn = 0;
-        bool ok = r.ReadStr16(out.pattern_id) && r.ReadStr16(out.language) &&
-                  r.ReadStr16(out.sentence_type) && r.ReadStr16(out.pattern_template) &&
-                  r.ReadStr16(out.word_order) && r.ReadStr16(out.dependency_notes) &&
-                  r.ReadStr16(out.example) && r.ReadStr16(out.equivalent_concept_id) &&
-                  r.ReadStr16(out.source_id) && r.ReadU8(syn);
+        if (!r.ReadStr16(out.pattern_id) || !r.ReadStr16(out.language) ||
+            !r.ReadStr16(out.sentence_type) || !r.ReadStr16(out.pattern_template) ||
+            !r.ReadStr16(out.word_order) || !r.ReadStr16(out.dependency_notes) ||
+            !r.ReadStr16(out.example) || !r.ReadStr16(out.equivalent_concept_id) ||
+            !r.ReadStr16(out.source_id) || !r.ReadU8(syn)) {
+          return false;
+        }
         out.is_synthetic = (syn != 0U);
-        return ok;
+
+        if (ver_num == hbin::kBlockVersionV1) {
+          out.schema_version = 1U;
+          out.script = (out.language == "hi") ? "Devanagari" : "Latin";
+          if (!out.example.empty()) out.examples.push_back(out.example);
+          out.verification_status = out.is_synthetic ? "synthetic_verified" : "verified";
+          out.confidence = 1.0F;
+          return true;
+        }
+
+        if (ver_num == hbin::kBlockVersionV2) {
+          std::uint32_t conf_bits = 0;
+          if (!r.ReadStr16(out.script) || !ReadVecStr(r, out.phrase_structures) ||
+              !r.ReadStr16(out.clause_structure) || !r.ReadStr16(out.subject_predicate_pattern) ||
+              !ReadVecStr(r, out.agreement_rules) || !r.ReadStr16(out.word_order_rules) ||
+              !ReadVecStr(r, out.related_grammar_ids) || !ReadVecStr(r, out.examples) ||
+              !r.ReadStr16(out.verification_status) || !r.ReadU32(conf_bits) ||
+              !r.ReadU16(out.schema_version)) {
+            return false;
+          }
+          out.confidence = U32ToFloat(conf_bits);
+          if (out.example.empty() && !out.examples.empty()) {
+            out.example = out.examples.front();
+          }
+          return true;
+        }
+        return false;
+      });
+}
+
+core::Result<std::vector<std::uint8_t>> HbinDatabaseCodec::EncodeGrammarLookupEntry(
+    const GrammarLookupEntry& e) {
+  return WrapBlock(DbBlockType::GrammarLookupEntry, [&](hbin::ByteWriter& w) {
+    return w.WriteStr16(e.lookup_key) && w.WriteStr16(e.match_kind) &&
+           w.WriteStr16(e.language) && WriteVecStr(w, e.record_ids);
+  });
+}
+
+core::Result<GrammarLookupEntry> HbinDatabaseCodec::DecodeGrammarLookupEntry(
+    std::span<const std::uint8_t> blk) {
+  return UnwrapBlock<GrammarLookupEntry>(
+      blk, DbBlockType::GrammarLookupEntry, [](hbin::ByteReader& r, GrammarLookupEntry& out) {
+        return r.ReadStr16(out.lookup_key) && r.ReadStr16(out.match_kind) &&
+               r.ReadStr16(out.language) && ReadVecStr(r, out.record_ids);
       });
 }
 

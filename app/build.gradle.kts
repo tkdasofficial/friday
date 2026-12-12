@@ -10,7 +10,6 @@ plugins {
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
-  ndkVersion = "28.2.13676358"
 
   defaultConfig {
     applicationId = "com.friday"
@@ -20,24 +19,6 @@ android {
     versionName = "1.0.0-FRIDAY"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
-    externalNativeBuild {
-      cmake {
-        cppFlags += listOf("-std=c++23", "-fexceptions", "-frtti")
-        arguments += listOf("-DANDROID_STL=c++_shared")
-      }
-    }
-
-    ndk {
-      abiFilters += listOf("arm64-v8a", "x86_64")
-    }
-  }
-
-  externalNativeBuild {
-    cmake {
-      path = file("../native/CMakeLists.txt")
-      version = "3.31.6"
-    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

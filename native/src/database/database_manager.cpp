@@ -365,6 +365,50 @@ core::Result<std::vector<std::uint8_t>> SchemaMigrationManager::MigrateMorpholog
   return HbinDatabaseCodec::EncodeMorphology(dec.value);
 }
 
+core::Result<std::vector<std::uint8_t>> SchemaMigrationManager::MigrateGrammarBlockV1ToV2(
+    std::span<const std::uint8_t> block_bytes) const {
+  auto hdr = hbin::ParseBlockHeader(block_bytes);
+  if (!hdr.ok()) {
+    return core::Result<std::vector<std::uint8_t>>::Error(hdr.status.code, hdr.status.message);
+  }
+  if (hdr.value.block_type != static_cast<std::uint16_t>(DbBlockType::GrammarRuleEntry)) {
+    return core::Result<std::vector<std::uint8_t>>::Error(core::ErrorCode::InvalidArgument,
+                                                          "Block is not a GrammarRuleEntry");
+  }
+  if (hdr.value.block_version == hbin::kBlockVersionV2) {
+    return core::Result<std::vector<std::uint8_t>>::Ok(
+        std::vector<std::uint8_t>(block_bytes.begin(), block_bytes.end()));
+  }
+  auto dec = HbinDatabaseCodec::DecodeGrammar(block_bytes);
+  if (!dec.ok()) {
+    return core::Result<std::vector<std::uint8_t>>::Error(dec.status.code, dec.status.message);
+  }
+  dec.value.schema_version = hbin::kBlockVersionV2;
+  return HbinDatabaseCodec::EncodeGrammar(dec.value);
+}
+
+core::Result<std::vector<std::uint8_t>> SchemaMigrationManager::MigrateSentencePatternBlockV1ToV2(
+    std::span<const std::uint8_t> block_bytes) const {
+  auto hdr = hbin::ParseBlockHeader(block_bytes);
+  if (!hdr.ok()) {
+    return core::Result<std::vector<std::uint8_t>>::Error(hdr.status.code, hdr.status.message);
+  }
+  if (hdr.value.block_type != static_cast<std::uint16_t>(DbBlockType::SentencePatternEntry)) {
+    return core::Result<std::vector<std::uint8_t>>::Error(core::ErrorCode::InvalidArgument,
+                                                          "Block is not a SentencePatternEntry");
+  }
+  if (hdr.value.block_version == hbin::kBlockVersionV2) {
+    return core::Result<std::vector<std::uint8_t>>::Ok(
+        std::vector<std::uint8_t>(block_bytes.begin(), block_bytes.end()));
+  }
+  auto dec = HbinDatabaseCodec::DecodeSentencePattern(block_bytes);
+  if (!dec.ok()) {
+    return core::Result<std::vector<std::uint8_t>>::Error(dec.status.code, dec.status.message);
+  }
+  dec.value.schema_version = hbin::kBlockVersionV2;
+  return HbinDatabaseCodec::EncodeSentencePattern(dec.value);
+}
+
 DatabaseManager::DatabaseManager(std::size_t cache_entries, std::size_t cache_bytes)
     : cache_(cache_entries, cache_bytes) {}
 
