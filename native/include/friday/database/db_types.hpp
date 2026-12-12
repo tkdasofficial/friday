@@ -1,0 +1,353 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace friday::database {
+
+// Extended HBIN v1.0 block types for Conversational Knowledge Database.
+// Preserves full HBIN v1.0 32-byte FileHeader + 20-byte BlockHeader compatibility.
+enum class DbBlockType : std::uint16_t {
+  // CORE
+  ManifestEntry = 0x1001,
+  SchemaEntry = 0x1002,
+  VersionEntry = 0x1003,
+  IntegrityEntry = 0x1004,
+  EntityEntry = 0x1005,
+  RelationEntry = 0x1006,
+
+  // ALPHABET
+  CharacterEntry = 0x1101,
+  PhoneticUnitEntry = 0x1102,
+  GraphemeEntry = 0x1103,
+
+  // VOCABULARY
+  LexicalEntry = 0x1201,
+  WordFormEntry = 0x1202,
+  FrequencyEntry = 0x1203,
+  SpellingVariantEntry = 0x1204,
+  AbbreviationEntry = 0x1205,
+
+  // MORPHOLOGY
+  MorphemeEntry = 0x1301,
+  InflectionPatternEntry = 0x1302,
+  WordFormationEntry = 0x1303,
+
+  // GRAMMAR & SENTENCE
+  GrammarRuleEntry = 0x1401,
+  SentencePatternEntry = 0x1402,
+
+  // SEMANTICS
+  SemanticSenseEntry = 0x1501,
+  SemanticRelationEntry = 0x1502,
+  ConceptEntry = 0x1503,
+  FigurativeEntry = 0x1504,
+
+  // INTENT & DIALOGUE & CONTEXT & PRAGMATICS & RESPONSE
+  IntentEntry = 0x1601,
+  DialogueTurnEntry = 0x1701,
+  ContextRuleEntry = 0x1801,
+  MultilingualEntry = 0x1901,
+  PragmaticEntry = 0x1A01,
+  ResponseKnowledgeEntry = 0x1B01,
+
+  // TRAINING DATA & PROVENANCE
+  DatasetSampleEntry = 0x1C01,
+  DatasetManifestEntry = 0x1C02,
+  DatasetStatsEntry = 0x1C03,
+  ProvenanceEntry = 0x1C04,
+
+  // INDEX & SYSTEM
+  GlobalIndexEntry = 0x1D01,
+  SchemaVersionEntry = 0x1E01,
+  MigrationEntry = 0x1E02,
+  HealthEntry = 0x1E03,
+};
+
+enum class DbFileType : std::uint16_t {
+  DbCore = 0x0010,
+  DbAlphabet = 0x0011,
+  DbVocabulary = 0x0012,
+  DbMorphology = 0x0013,
+  DbGrammar = 0x0014,
+  DbSemantics = 0x0015,
+  DbSentence = 0x0016,
+  DbIntent = 0x0017,
+  DbDialogue = 0x0018,
+  DbContext = 0x0019,
+  DbMultilingual = 0x001A,
+  DbPragmatics = 0x001B,
+  DbResponse = 0x001C,
+  DbTrainingShard = 0x001D,
+  DbIndex = 0x001E,
+  DbSystem = 0x001F,
+};
+
+struct CharacterRecord {
+  std::string char_id;
+  std::uint32_t codepoint{0};
+  std::string utf8_char;
+  std::string script;         // Latin | Devanagari | Common
+  std::string category;       // vowel | consonant | matra | virama | digit | punctuation | whitespace
+  std::string case_fold;
+  std::string phonetic_ipa;
+  std::string romanized;
+  bool is_combining{false};
+  bool is_word_boundary{false};
+  std::string source_id;
+};
+
+struct LexicalSense {
+  std::string sense_id;
+  std::string definition;
+  std::string context_domain;
+  std::string example;
+  std::vector<std::string> synonyms;
+  std::vector<std::string> antonyms;
+};
+
+struct LexicalRecord {
+  std::string word_id;
+  std::string canonical;
+  std::string normalized;
+  std::string language;       // en | hi | hinglish | borrowed
+  std::string script;         // Latin | Devanagari | Mixed
+  std::string transliteration;
+  std::string ipa;
+  std::string pos;
+  std::vector<LexicalSense> senses;
+  std::string root_word;
+  std::string prefixes;
+  std::string suffixes;
+  std::vector<std::string> inflected_forms;
+  std::vector<std::string> derived_forms;
+  std::uint32_t frequency_rank{0};
+  std::string register_type;  // formal | informal | neutral | slang
+  std::string domain;
+  std::vector<std::string> related_word_ids;
+  std::string source_id;
+  float confidence{1.0F};
+  bool verified{true};
+  bool is_synthetic{false};
+};
+
+struct MorphologyRecord {
+  std::string morph_id;
+  std::string language;
+  std::string morph_type;     // root | prefix | suffix | inflection | derivation | compound | conjugation | declension
+  std::string morpheme;
+  std::string base_form;
+  std::string transformed_form;
+  std::string grammatical_features; // e.g. "number=plural;gender=fem;tense=present"
+  std::string example;
+  std::string source_id;
+  bool verified{true};
+};
+
+struct GrammarRecord {
+  std::string grammar_id;
+  std::string language;       // en | hi | hinglish
+  std::string category;       // nouns | verbs | postpositions | tenses | agreement | exceptions ...
+  std::string title;
+  std::string rule_statement;
+  std::string structure_pattern;
+  std::string positive_example;
+  std::string negative_example;
+  std::string correction_example;
+  std::string exception_note;
+  std::string source_id;
+  bool verified{true};
+};
+
+struct SentencePatternRecord {
+  std::string pattern_id;
+  std::string language;
+  std::string sentence_type;  // question | statement | command | negative | conditional | complex
+  std::string pattern_template;
+  std::string word_order;     // SVO | SOV | Mixed
+  std::string dependency_notes;
+  std::string example;
+  std::string equivalent_concept_id;
+  std::string source_id;
+  bool is_synthetic{false};
+};
+
+struct SemanticRecord {
+  std::string semantic_id;
+  std::string relation_type;  // meaning | polysemy | synonym | antonym | homonym | homophone | role | concept | idiom | metaphor | phrasal | cause_effect | part_whole
+  std::string source_term;
+  std::string target_term;
+  std::string concept_id;
+  std::string explanation;
+  std::string context_cue;
+  bool interchangeable{false};
+  std::string language;
+  std::string source_id;
+  bool verified{true};
+};
+
+struct IntentRecord {
+  std::string intent_id;
+  std::string intent_name;
+  std::string category;       // question | request | command | confirmation | correction | emotional | conversational | indirect
+  std::string description;
+  std::string language;
+  std::vector<std::string> examples;
+  std::vector<std::string> required_slots;
+  std::string context_requirement;
+  std::vector<std::string> related_intents;
+  std::string ambiguity_condition;
+  std::string expected_response_category;
+  std::string source_id;
+  bool is_synthetic{false};
+};
+
+struct DialogueTurnRecord {
+  std::string conversation_id;
+  std::uint32_t turn_id{0};
+  std::string speaker_role;   // user | assistant
+  std::string original_text;
+  std::string language;
+  std::string normalized_text;
+  std::string intent;
+  std::vector<std::string> entities;
+  std::vector<std::string> context_references;
+  std::string expected_response_category;
+  std::string grammar_annotation;
+  std::string semantic_annotation;
+  std::string source_id;
+  bool is_synthetic{false};
+};
+
+struct ContextKnowledgeRecord {
+  std::string context_id;
+  std::string context_type;   // contextual_meaning | reference_resolution | pronoun_resolution | temporal | ambiguity | topic_continuity
+  std::string language;
+  std::string prior_turn;
+  std::string current_turn;
+  std::string resolved_target;
+  std::string disambiguation_question;
+  std::string explanation;
+  std::string source_id;
+  bool is_synthetic{false};
+};
+
+struct MultilingualRecord {
+  std::string multi_id;
+  std::string record_kind;    // language | detection | mapping | hinglish_pattern | code_switch | transliteration | equivalence | grammar_diff
+  std::string concept_id;
+  std::string english_text;
+  std::string hindi_devanagari;
+  std::string hinglish_roman;
+  std::string grammar_note;
+  std::string script_hint;
+  std::string source_id;
+  bool verified{true};
+};
+
+struct PragmaticsRecord {
+  std::string prag_id;
+  std::string category;       // politeness | tone | implied | indirect_request | expectation | sarcasm | discourse
+  std::string language;
+  std::string surface_expression;
+  std::string intended_meaning;
+  std::string register_level;
+  std::string response_guidance;
+  std::string source_id;
+  bool is_synthetic{false};
+};
+
+struct ResponseKnowledgeRecord {
+  std::string resp_id;
+  std::string category;       // construction | grammar_gen | template | variation | relevance | validation | uncertainty
+  std::string language;
+  std::string intent;
+  std::string pattern;
+  std::vector<std::string> variations;
+  std::string coherence_rule;
+  std::string source_id;
+  bool is_synthetic{false};
+};
+
+struct DatasetSampleRecord {
+  std::string sample_id;
+  std::string split;          // raw | cleaned | normalized | annotated | train | validation | test
+  std::string language;
+  std::string input_text;
+  std::vector<std::string> context_turns;
+  std::string intent;
+  std::string target_response;
+  float quality_score{1.0F};
+  std::string source_id;
+  std::string license;
+  bool is_synthetic{false};
+};
+
+struct ProvenanceRecord {
+  std::string source_id;
+  std::string source_name;
+  std::string source_url;
+  std::string license;
+  std::string retrieval_date;
+  std::string version;
+  std::string attribution;
+  std::string processing_history;
+  bool verified_linguistic{true};
+};
+
+struct DbIndexEntry {
+  std::string record_id;
+  std::string domain;         // ALPHABET | VOCABULARY | MORPHOLOGY | GRAMMAR | SEMANTICS | SENTENCE | INTENT | DIALOGUE | CONTEXT | MULTILINGUAL | PRAGMATICS | RESPONSE | TRAINING_DATA
+  std::string sub_key;        // canonical word, category, intent name, etc.
+  std::string language;
+  std::string relative_path;
+  std::uint64_t block_offset{0};
+  std::uint32_t block_total_size{0};
+  std::uint16_t block_type{0};
+};
+
+struct DbIntegrityEntry {
+  std::string relative_path;
+  std::uint64_t file_size{0};
+  std::uint32_t record_count{0};
+  std::uint32_t header_crc32{0};
+  std::uint32_t payload_crc32{0};
+  std::array<std::uint8_t, 32> sha256_digest{};
+};
+
+struct DbManifestEntry {
+  std::string relative_path;
+  std::string domain;
+  std::uint32_t record_count{0};
+  std::uint16_t file_type{0};
+  std::string schema_version;
+};
+
+struct DbVersionInfo {
+  std::string db_id{"FRIDAY-CONVERSATIONAL-DB"};
+  std::string db_version{"1.0.0"};
+  std::uint32_t db_version_packed{(1U << 16U)};
+  std::uint16_t hbin_schema_major{1};
+  std::uint16_t hbin_schema_minor{0};
+  std::uint32_t total_files{0};
+  std::uint32_t total_records{0};
+  std::string created_date{"2026-12-12"};
+};
+
+struct DbStats {
+  bool initialized{false};
+  bool integrity_verified{false};
+  std::uint32_t total_files{0};
+  std::uint32_t total_indexed_records{0};
+  std::uint32_t cache_entries{0};
+  std::uint32_t cache_capacity{0};
+  std::uint64_t cache_hits{0};
+  std::uint64_t cache_misses{0};
+  std::uint64_t disk_block_reads{0};
+  std::uint64_t estimated_ram_bytes{0};
+  std::string db_version;
+};
+
+}  // namespace friday::database

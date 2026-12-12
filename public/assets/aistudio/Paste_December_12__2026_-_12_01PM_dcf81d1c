@@ -1,0 +1,1063 @@
+FRIDAY — COMPLETE CONVERSATIONAL KNOWLEDGE DATABASE & LANGUAGE FOUNDATION
+
+PROJECT OBJECTIVE
+
+Build a complete, extensible, offline-first Conversational Knowledge Database for FRIDAY.
+
+The primary objective of this development phase is to give FRIDAY the foundational language knowledge required to:
+
+1. Understand words, letters, characters, and language structures.
+2. Understand the meaning and relationships between words.
+3. Understand grammar and sentence construction.
+4. Understand user questions, statements, instructions, and conversational expressions.
+5. Understand Hindi, English, and Hinglish.
+6. Generate grammatically correct, meaningful, natural responses.
+7. Understand context, ambiguity, references, and conversational intent.
+8. Learn how people naturally communicate.
+9. Build the foundation for future custom LLM training and inference.
+
+IMPORTANT:
+This phase focuses exclusively on conversational intelligence and language knowledge.
+
+Do not start unrelated features such as device automation, file management, camera intelligence, external integrations, or advanced assistant tools.
+
+Do not claim that a database alone provides human-level conversational intelligence. Build the complete structured knowledge foundation and data preparation pipeline required by future FRIDAY language and reasoning engines.
+
+---
+
+1. TECHNICAL REQUIREMENTS
+
+- Primary language: C++23.
+- Platform: Android.
+- Build system: Android NDK + CMake.
+- Primary ABI: arm64-v8a.
+- Secondary development ABI: x86_64.
+- Storage format: Heaven Binary Language (.hbin).
+- Database: Custom offline-first database architecture.
+- Encoding: UTF-8 with full Unicode support.
+- Runtime: Native C++23.
+- Android Kotlin: Only for Android platform integration and frontend.
+- No external LLM APIs.
+- No cloud database.
+- No mandatory Internet connection.
+- No pre-trained external inference engine.
+- No dependency on hosted AI services.
+
+All database operations, indexing, serialization, retrieval, language processing, and data preparation must be implemented in C++23.
+
+Use efficient memory management and support low-memory Android devices.
+
+---
+
+2. ROOT FOLDER STRUCTURE
+
+Create the following complete directory structure:
+
+FRIDAY/
+|
+|-- DATABASE/
+|   |
+|   |-- CONVERSATIONAL/
+|   |   |
+|   |   |-- CORE/
+|   |   |   |-- database_manifest.hbin
+|   |   |   |-- database_schema.hbin
+|   |   |   |-- database_version.hbin
+|   |   |   |-- database_integrity.hbin
+|   |   |   |-- entity_registry.hbin
+|   |   |   |-- relation_registry.hbin
+|   |   |
+|   |   |-- ALPHABET/
+|   |   |   |-- latin_alphabet.hbin
+|   |   |   |-- devanagari_alphabet.hbin
+|   |   |   |-- unicode_characters.hbin
+|   |   |   |-- character_properties.hbin
+|   |   |   |-- phonetic_units.hbin
+|   |   |   |-- grapheme_registry.hbin
+|   |   |
+|   |   |-- VOCABULARY/
+|   |   |   |-- english_words.hbin
+|   |   |   |-- hindi_words.hbin
+|   |   |   |-- hinglish_words.hbin
+|   |   |   |-- common_words.hbin
+|   |   |   |-- technical_words.hbin
+|   |   |   |-- conversational_words.hbin
+|   |   |   |-- word_forms.hbin
+|   |   |   |-- word_frequency.hbin
+|   |   |   |-- spelling_variants.hbin
+|   |   |   |-- abbreviations.hbin
+|   |   |   |-- slang_expressions.hbin
+|   |   |   |-- borrowed_words.hbin
+|   |   |
+|   |   |-- MORPHOLOGY/
+|   |   |   |-- roots.hbin
+|   |   |   |-- prefixes.hbin
+|   |   |   |-- suffixes.hbin
+|   |   |   |-- inflections.hbin
+|   |   |   |-- derivations.hbin
+|   |   |   |-- compounds.hbin
+|   |   |   |-- word_formation.hbin
+|   |   |   |-- conjugations.hbin
+|   |   |   |-- declensions.hbin
+|   |   |
+|   |   |-- GRAMMAR/
+|   |   |   |-- parts_of_speech.hbin
+|   |   |   |-- nouns.hbin
+|   |   |   |-- pronouns.hbin
+|   |   |   |-- verbs.hbin
+|   |   |   |-- adjectives.hbin
+|   |   |   |-- adverbs.hbin
+|   |   |   |-- prepositions.hbin
+|   |   |   |-- postpositions.hbin
+|   |   |   |-- conjunctions.hbin
+|   |   |   |-- determiners.hbin
+|   |   |   |-- auxiliaries.hbin
+|   |   |   |-- tenses.hbin
+|   |   |   |-- aspects.hbin
+|   |   |   |-- moods.hbin
+|   |   |   |-- grammatical_agreement.hbin
+|   |   |   |-- sentence_structure.hbin
+|   |   |   |-- punctuation.hbin
+|   |   |   |-- grammar_exceptions.hbin
+|   |   |
+|   |   |-- SEMANTICS/
+|   |   |   |-- word_meanings.hbin
+|   |   |   |-- multiple_meanings.hbin
+|   |   |   |-- synonyms.hbin
+|   |   |   |-- antonyms.hbin
+|   |   |   |-- homonyms.hbin
+|   |   |   |-- homophones.hbin
+|   |   |   |-- polysemy.hbin
+|   |   |   |-- semantic_relations.hbin
+|   |   |   |-- semantic_roles.hbin
+|   |   |   |-- concept_registry.hbin
+|   |   |   |-- word_context.hbin
+|   |   |   |-- figurative_language.hbin
+|   |   |   |-- idioms.hbin
+|   |   |   |-- metaphors.hbin
+|   |   |   |-- phrasal_expressions.hbin
+|   |   |
+|   |   |-- SENTENCE/
+|   |   |   |-- sentence_patterns.hbin
+|   |   |   |-- sentence_types.hbin
+|   |   |   |-- question_patterns.hbin
+|   |   |   |-- statement_patterns.hbin
+|   |   |   |-- command_patterns.hbin
+|   |   |   |-- negative_patterns.hbin
+|   |   |   |-- conditional_patterns.hbin
+|   |   |   |-- complex_sentences.hbin
+|   |   |   |-- sentence_transformation.hbin
+|   |   |   |-- sentence_validation.hbin
+|   |   |
+|   |   |-- INTENT/
+|   |   |   |-- intent_registry.hbin
+|   |   |   |-- question_intents.hbin
+|   |   |   |-- request_intents.hbin
+|   |   |   |-- command_intents.hbin
+|   |   |   |-- information_intents.hbin
+|   |   |   |-- confirmation_intents.hbin
+|   |   |   |-- correction_intents.hbin
+|   |   |   |-- emotional_expressions.hbin
+|   |   |   |-- conversational_intents.hbin
+|   |   |   |-- intent_examples.hbin
+|   |   |
+|   |   |-- DIALOGUE/
+|   |   |   |-- dialogue_patterns.hbin
+|   |   |   |-- greetings.hbin
+|   |   |   |-- introductions.hbin
+|   |   |   |-- questions_answers.hbin
+|   |   |   |-- follow_up_patterns.hbin
+|   |   |   |-- turn_taking.hbin
+|   |   |   |-- clarification_patterns.hbin
+|   |   |   |-- conversational_transitions.hbin
+|   |   |   |-- natural_responses.hbin
+|   |   |   |-- conversation_examples.hbin
+|   |   |
+|   |   |-- CONTEXT/
+|   |   |   |-- contextual_meanings.hbin
+|   |   |   |-- reference_resolution.hbin
+|   |   |   |-- pronoun_resolution.hbin
+|   |   |   |-- conversation_context.hbin
+|   |   |   |-- temporal_references.hbin
+|   |   |   |-- ambiguity_resolution.hbin
+|   |   |   |-- topic_continuity.hbin
+|   |   |   |-- context_relationships.hbin
+|   |   |
+|   |   |-- MULTILINGUAL/
+|   |   |   |-- language_registry.hbin
+|   |   |   |-- language_detection.hbin
+|   |   |   |-- english_hindi_mapping.hbin
+|   |   |   |-- hinglish_patterns.hbin
+|   |   |   |-- code_switching.hbin
+|   |   |   |-- transliteration.hbin
+|   |   |   |-- translation_equivalence.hbin
+|   |   |   |-- language_specific_grammar.hbin
+|   |   |
+|   |   |-- PRAGMATICS/
+|   |   |   |-- politeness.hbin
+|   |   |   |-- conversational_tone.hbin
+|   |   |   |-- implied_meanings.hbin
+|   |   |   |-- indirect_requests.hbin
+|   |   |   |-- conversational_expectations.hbin
+|   |   |   |-- sarcasm_and_irony.hbin
+|   |   |   |-- discourse_relations.hbin
+|   |   |
+|   |   |-- RESPONSE/
+|   |   |   |-- response_construction.hbin
+|   |   |   |-- grammar_generation.hbin
+|   |   |   |-- response_templates.hbin
+|   |   |   |-- response_variation.hbin
+|   |   |   |-- answer_relevance.hbin
+|   |   |   |-- response_validation.hbin
+|   |   |   |-- uncertainty_expressions.hbin
+|   |   |
+|   |   |-- TRAINING_DATA/
+|   |   |   |-- RAW/
+|   |   |   |-- CLEANED/
+|   |   |   |-- NORMALIZED/
+|   |   |   |-- ANNOTATED/
+|   |   |   |-- TRAIN/
+|   |   |   |-- VALIDATION/
+|   |   |   |-- TEST/
+|   |   |   |-- DATASET_MANIFEST.hbin
+|   |   |   |-- DATASET_STATISTICS.hbin
+|   |   |   |-- DATASET_PROVENANCE.hbin
+|   |   |
+|   |   |-- INDEX/
+|   |   |   |-- global_word_index.hbin
+|   |   |   |-- vocabulary_index.hbin
+|   |   |   |-- grammar_index.hbin
+|   |   |   |-- semantic_index.hbin
+|   |   |   |-- intent_index.hbin
+|   |   |   |-- dialogue_index.hbin
+|   |   |   |-- language_index.hbin
+|   |   |   |-- concept_index.hbin
+|   |   |
+|   |   |-- CACHE/
+|   |   |   |-- vocabulary_cache/
+|   |   |   |-- grammar_cache/
+|   |   |   |-- semantic_cache/
+|   |   |   |-- active_context_cache/
+|   |   |
+|   |   |-- TRANSACTIONS/
+|   |   |   |-- database.wal
+|   |   |
+|   |   |-- BACKUP/
+|   |   |
+|   |   |-- SYSTEM/
+|   |       |-- schema_version.hbin
+|   |       |-- migration_registry.hbin
+|   |       |-- integrity_registry.hbin
+|   |       |-- database_health.hbin
+|   |
+|   |-- SOURCE_DATA/
+|       |-- vocabulary/
+|       |-- grammar/
+|       |-- semantics/
+|       |-- dialogue/
+|       |-- multilingual/
+|       |-- training_corpus/
+|       |-- source_manifest/
+|
+|-- native/
+|   |-- language/
+|   |-- tokenizer/
+|   |-- morphology/
+|   |-- grammar/
+|   |-- semantic/
+|   |-- intent/
+|   |-- dialogue/
+|   |-- context/
+|   |-- multilingual/
+|   |-- response/
+|   |-- database/
+|   |-- dataset_pipeline/
+|   |-- tests/
+
+---
+
+3. ALPHABET AND CHARACTER KNOWLEDGE
+
+Build a structured character knowledge system.
+
+Include:
+
+- English Latin alphabet.
+- Hindi Devanagari alphabet.
+- Vowels and consonants.
+- Uppercase and lowercase.
+- Unicode character properties.
+- Combining marks.
+- Diacritics.
+- Punctuation.
+- Digits and numerical characters.
+- Whitespace and word boundaries.
+- Grapheme clusters.
+- Phonetic units and pronunciation metadata.
+
+Support complete Unicode text processing.
+
+Do not assume one character always equals one byte or one visible character.
+
+The system must correctly process Hindi matras, conjunct consonants, Unicode normalization, and mixed-script text.
+
+---
+
+4. COMPLETE VOCABULARY DATABASE
+
+Create a scalable lexical database for English, Hindi, and Hinglish.
+
+Every lexical entry should support:
+
+- Unique Word ID.
+- Canonical spelling.
+- Language.
+- Script.
+- Transliteration when applicable.
+- Pronunciation metadata when verified.
+- Part of speech.
+- One or multiple meanings.
+- Context-dependent meanings.
+- Root word.
+- Prefix and suffix information.
+- Inflected forms.
+- Derived forms.
+- Synonyms.
+- Antonyms.
+- Example sentences.
+- Usage frequency when supported by data.
+- Formal or informal classification.
+- Domain or subject classification.
+- Related word IDs.
+- Source and provenance.
+- Confidence and verification status.
+
+Support words with multiple meanings.
+
+For example, the English word "light" can refer to illumination, low weight, or the opposite of darkness depending on context.
+
+The system must not assign one fixed meaning to every word.
+
+Create an extensible vocabulary system. Do not claim that every word in every language has been included.
+
+Start with a substantial, verified core vocabulary and provide a scalable mechanism for adding more words.
+
+---
+
+5. MORPHOLOGY AND WORD FORMATION
+
+Teach the database how words are constructed and transformed.
+
+Include:
+
+- Word roots.
+- Prefixes.
+- Suffixes.
+- Inflections.
+- Derivational morphology.
+- Compound words.
+- Singular and plural forms.
+- Verb conjugation.
+- Gender and number agreement.
+- Tense-related forms.
+- Hindi postpositions and inflection patterns.
+- English word formation.
+- Hindi word formation.
+- Common borrowed words and code-mixed formations.
+
+Build relationships between original words and their transformed forms.
+
+Do not treat every inflected word as an unrelated vocabulary entry.
+
+---
+
+6. GRAMMAR KNOWLEDGE SYSTEM
+
+Build a complete foundational grammar knowledge database.
+
+English grammar:
+
+- Nouns.
+- Pronouns.
+- Verbs.
+- Adjectives.
+- Adverbs.
+- Articles.
+- Determiners.
+- Prepositions.
+- Conjunctions.
+- Auxiliary verbs.
+- Modal verbs.
+- Tenses.
+- Aspects.
+- Active and passive voice.
+- Direct and indirect speech.
+- Subject-verb agreement.
+- Sentence structures.
+- Conditional sentences.
+- Negative sentences.
+- Questions.
+- Imperative sentences.
+- Complex and compound sentences.
+
+Hindi grammar:
+
+- संज्ञा।
+- सर्वनाम।
+- क्रिया।
+- विशेषण।
+- क्रिया विशेषण।
+- लिंग।
+- वचन।
+- कारक।
+- काल।
+- पक्ष।
+- वाच्य।
+- पुरुष।
+- सहायक क्रियाएँ।
+- पोस्टपोज़िशन।
+- वाक्य संरचना।
+- वाक्य में शब्दों का संबंध।
+- प्रश्नवाचक वाक्य।
+- निषेधात्मक वाक्य।
+- आज्ञार्थक वाक्य।
+- संयुक्त और मिश्र वाक्य।
+
+Grammar must be language-specific.
+
+Do not directly apply English grammatical rules to Hindi or Hinglish.
+
+Include positive examples, negative examples, exceptions, and correction examples.
+
+---
+
+7. SENTENCE CONSTRUCTION AND UNDERSTANDING
+
+Build a sentence-level knowledge system.
+
+FRIDAY must learn:
+
+- How words combine into phrases.
+- How phrases form sentences.
+- Subject, predicate, object relationships.
+- Word order.
+- Grammatical dependencies.
+- Question formation.
+- Sentence transformations.
+- Negation.
+- Conditional structures.
+- Relative clauses.
+- Complex sentences.
+- Elliptical expressions.
+- Incomplete conversational sentences.
+
+Store sentence patterns with structured annotations.
+
+For example:
+
+English:
+"Where are you going?"
+
+Hindi:
+"तुम कहाँ जा रहे हो?"
+
+Hinglish:
+"Tum kahan ja rahe ho?"
+
+Connect equivalent meanings while preserving language-specific grammatical structures.
+
+---
+
+8. SEMANTIC KNOWLEDGE
+
+Build a semantic relationship database.
+
+Include:
+
+- Word meanings.
+- Concept relationships.
+- Synonyms.
+- Antonyms.
+- Homonyms.
+- Homophones.
+- Polysemy.
+- Semantic roles.
+- Entity relationships.
+- Actions and their participants.
+- Cause and effect.
+- Part-whole relationships.
+- Category relationships.
+- Abstract concepts.
+- Figurative expressions.
+- Idioms.
+- Metaphors.
+- Context-dependent meanings.
+
+The database must distinguish word similarity from actual meaning equivalence.
+
+For example, two words can be related without being interchangeable.
+
+---
+
+9. USER INTENT UNDERSTANDING
+
+Build a structured Intent Database.
+
+Support:
+
+- Questions.
+- Requests.
+- Commands.
+- Instructions.
+- Statements.
+- Explanations.
+- Suggestions.
+- Opinions.
+- Confirmations.
+- Rejections.
+- Corrections.
+- Comparisons.
+- Greetings.
+- Farewells.
+- Clarification requests.
+- Follow-up questions.
+- Emotional expressions.
+- Indirect requests.
+
+Each intent should contain:
+
+- Intent ID.
+- Intent name.
+- Description.
+- Language.
+- Example expressions.
+- Required entities or slots.
+- Context requirements.
+- Related intents.
+- Ambiguity conditions.
+- Expected response category.
+
+Do not confuse grammatical sentence type with conversational intent.
+
+For example, a question-shaped sentence can sometimes be an indirect request.
+
+---
+
+10. DIALOGUE AND CONVERSATION KNOWLEDGE
+
+Create a conversational dataset containing natural multi-turn conversations.
+
+Include:
+
+- Greetings and introductions.
+- General conversations.
+- Asking and answering questions.
+- Follow-up questions.
+- Topic continuation.
+- Topic changes.
+- Clarification.
+- Corrections.
+- Agreement and disagreement.
+- Explanations.
+- Comparisons.
+- Casual conversations.
+- Formal conversations.
+- Informal conversations.
+- Short responses.
+- Detailed responses.
+- Natural conversational transitions.
+- Context-dependent replies.
+
+Each dialogue sample must contain:
+
+- Conversation ID.
+- Turn ID.
+- Speaker role.
+- Original text.
+- Language.
+- Normalized text.
+- Intent.
+- Relevant entities.
+- Context references.
+- Expected response or response category.
+- Grammar annotations.
+- Semantic annotations.
+- Dataset provenance.
+
+Build conversations as multi-turn sequences rather than storing isolated question-answer pairs only.
+
+Responses must not be limited to fixed templates.
+
+---
+
+11. HINGLISH AND MULTILINGUAL UNDERSTANDING
+
+Hindi, English, and Hinglish are mandatory initial languages.
+
+Support:
+
+- Hindi in Devanagari.
+- English in Latin script.
+- Hinglish in Roman script.
+- Hindi-English code switching.
+- Mixed-script sentences.
+- Romanized Hindi variations.
+- Common informal spellings.
+- Transliteration.
+- Language detection at sentence and phrase level.
+- Language-specific grammar.
+- Equivalent meanings across languages.
+
+Examples:
+
+"मुझे पानी चाहिए।"
+
+"I need water."
+
+"Mujhe water chahiye."
+
+These must be linked by meaning without treating their grammatical structures as identical.
+
+Do not assume that every Roman-script word is English.
+
+Do not automatically translate code-mixed expressions before understanding their meaning.
+
+---
+
+12. CONTEXT AND PRAGMATICS
+
+Build a foundation for understanding meaning beyond literal words.
+
+Include:
+
+- Pronoun resolution.
+- Reference resolution.
+- Previous-turn references.
+- Topic continuity.
+- Temporal expressions.
+- Implicit meaning.
+- Indirect requests.
+- Politeness.
+- Formality.
+- Conversational tone.
+- Sarcasm and irony examples.
+- Discourse relationships.
+- Ambiguity detection.
+- Clarification requirements.
+
+Examples:
+
+User: "मुझे एक फोन चाहिए।"
+
+Assistant: "किस तरह का फोन?"
+
+User: "जो गेमिंग के लिए अच्छा हो।"
+
+The system should understand that the second user message refers to the phone from the previous turn.
+
+Do not assume missing information when multiple interpretations are possible.
+
+---
+
+13. TOKENIZER AND TEXT PROCESSING FOUNDATION
+
+Create a custom tokenizer and text-processing foundation.
+
+Include:
+
+- Unicode-safe normalization.
+- Character segmentation.
+- Grapheme segmentation.
+- Word segmentation.
+- Punctuation handling.
+- Sentence boundary detection.
+- Whitespace normalization.
+- Language-aware tokenization.
+- Hindi tokenization.
+- English tokenization.
+- Hinglish tokenization.
+- Subword vocabulary preparation.
+- Token ID registry.
+- Vocabulary versioning.
+- Unknown-word handling.
+- Reversible text normalization where possible.
+
+Prepare a tokenizer training-data format suitable for future custom LLM training.
+
+Do not assume that a whitespace-based tokenizer is sufficient for all languages.
+
+Do not discard original user text during normalization.
+
+---
+
+14. RESPONSE GENERATION KNOWLEDGE
+
+Build the knowledge required for generating natural responses.
+
+Include:
+
+- Grammar-aware sentence construction.
+- Context-aware word selection.
+- Intent-aligned responses.
+- Natural response variation.
+- Appropriate answer length.
+- Direct answers.
+- Explanatory answers.
+- Clarification responses.
+- Uncertainty expressions.
+- Language consistency.
+- Hindi-English code switching.
+- Conversational coherence.
+- Relevance validation.
+
+Avoid repetitive fixed responses.
+
+Do not generate meaningless sentences merely because their individual words are grammatically valid.
+
+A response must preserve the intended meaning and fit the conversation context.
+
+---
+
+15. DATASET PREPARATION PIPELINE
+
+Build a complete C++23 dataset preparation pipeline.
+
+Required stages:
+
+RAW DATA
+|
+v
+SOURCE VALIDATION
+|
+v
+CLEANING
+|
+v
+UNICODE NORMALIZATION
+|
+v
+DEDUPLICATION
+|
+v
+LANGUAGE IDENTIFICATION
+|
+v
+ANNOTATION
+|
+v
+GRAMMAR AND SEMANTIC VALIDATION
+|
+v
+QUALITY FILTERING
+|
+v
+DATASET SPLITTING
+|
+v
+INDEXING
+|
+v
+HBIN SERIALIZATION
+|
+v
+DATABASE INTEGRATION
+
+Support:
+
+- UTF-8 JSONL source datasets.
+- TSV lexical data.
+- Structured grammar records.
+- Structured dialogue records.
+- C++23 importers.
+- Data validation.
+- Duplicate detection.
+- Provenance tracking.
+- Dataset versioning.
+- Train/validation/test separation.
+- Reproducible dataset generation.
+
+Keep editable source datasets separate from runtime ".hbin" files.
+
+The ".hbin" database must be generated from validated source data.
+
+---
+
+16. DATA QUALITY AND SOURCE POLICY
+
+Do not generate fabricated dictionary entries, false grammar rules, or invented linguistic facts.
+
+Use reliable, legally usable language resources when available.
+
+Every imported source must have:
+
+- Source name.
+- Source URL or identifier when applicable.
+- License.
+- Retrieval date.
+- Version.
+- Attribution requirements.
+- Processing history.
+
+Do not use copyrighted books, private conversations, or restricted datasets without appropriate authorization.
+
+Synthetic examples may be generated for coverage, but must be explicitly marked as synthetic and must not be presented as verified real-world language usage.
+
+Separate verified linguistic facts from uncertain or generated examples.
+
+Track data quality and language coverage.
+
+Do not claim that the database is complete merely because every directory contains a file.
+
+Populate the database with actual structured content, not empty placeholders.
+
+If a dataset is unavailable, create its schema and importer, report the missing data, and do not invent coverage statistics.
+
+---
+
+17. DATABASE ENGINE REQUIREMENTS
+
+Implement the database engine in C++23.
+
+Required components:
+
+- DatabaseManager.
+- HbinDatabaseReader.
+- HbinDatabaseWriter.
+- VocabularyManager.
+- GrammarManager.
+- MorphologyManager.
+- SemanticManager.
+- IntentManager.
+- DialogueManager.
+- ContextKnowledgeManager.
+- MultilingualManager.
+- Tokenizer.
+- DatasetImporter.
+- DatasetValidator.
+- IndexManager.
+- CacheManager.
+- TransactionManager.
+- IntegrityManager.
+
+Features:
+
+- Selective record loading.
+- Indexed lookup.
+- Category-based retrieval.
+- Word ID lookup.
+- Relationship traversal.
+- Bounded LRU caching.
+- Lazy loading.
+- Transactional writes.
+- WAL recovery.
+- Schema migrations.
+- Integrity validation.
+- Version compatibility.
+
+Never load the complete conversational database into RAM.
+
+Keep only the relevant records and bounded working context in memory.
+
+The runtime must support low-memory Android devices.
+
+---
+
+18. HBIN DATA FORMAT
+
+Use the existing Heaven Binary Language implementation.
+
+Preserve compatibility with the current HBIN v1.0 format unless a documented migration is necessary.
+
+Requirements:
+
+- Explicit field serialization.
+- Little-endian encoding.
+- Schema version.
+- Record type.
+- Record ID.
+- Payload length.
+- Block boundaries.
+- CRC32 validation.
+- SHA-256 integrity metadata.
+- Bounds checking.
+- Safe decoding.
+- Forward-compatible schema evolution.
+
+Do not serialize raw C++ structs directly.
+
+Do not recompile the C++ engine whenever database content changes.
+
+Database records must remain data, not executable code.
+
+---
+
+19. LANGUAGE ENGINE INTEGRATION
+
+Prepare integration interfaces for the future FRIDAY Language Engine.
+
+Required flow:
+
+INPUT TEXT
+|
+v
+UNICODE PROCESSOR
+|
+v
+LANGUAGE DETECTION
+|
+v
+TOKENIZER
+|
+v
+MORPHOLOGY ANALYSIS
+|
+v
+GRAMMAR ANALYSIS
+|
+v
+SEMANTIC ANALYSIS
+|
+v
+INTENT UNDERSTANDING
+|
+v
+CONTEXT RESOLUTION
+|
+v
+STRUCTURED LANGUAGE REPRESENTATION
+|
+v
+FUTURE LLM INTERFACE
+
+For response generation:
+
+CONTEXT + INTENT + SEMANTIC INFORMATION
+|
+v
+FUTURE LLM
+|
+v
+RESPONSE VALIDATION
+|
+v
+GRAMMAR AND LANGUAGE VALIDATION
+|
+v
+FINAL TEXT RESPONSE
+
+The database should support this integration without requiring architectural rewrites.
+
+Do not pretend that database lookup alone replaces the future LLM.
+
+---
+
+20. TESTING REQUIREMENTS
+
+Create comprehensive tests.
+
+Test:
+
+1. English vocabulary lookup.
+2. Hindi vocabulary lookup.
+3. Hinglish vocabulary lookup.
+4. Unicode normalization.
+5. Devanagari grapheme handling.
+6. Word formation.
+7. English grammar.
+8. Hindi grammar.
+9. Sentence structure.
+10. Multiple word meanings.
+11. Synonym and antonym relationships.
+12. Intent classification data retrieval.
+13. Multi-turn dialogue retrieval.
+14. Pronoun and reference resolution examples.
+15. Code-switching.
+16. Ambiguous sentence handling.
+17. Unknown word handling.
+18. HBIN corruption detection.
+19. Database recovery.
+20. Selective loading and memory limits.
+21. Dataset deduplication.
+22. Train/validation/test leakage checks.
+23. Dataset provenance verification.
+24. Schema migration.
+
+Create automated C++23 unit tests and Android integration tests.
+
+---
+
+21. DEVELOPMENT ORDER
+
+Implement the project in the following order:
+
+PHASE 1:
+Database architecture, schemas, HBIN integration, and root folder setup.
+
+PHASE 2:
+Alphabet, Unicode, vocabulary, and morphology.
+
+PHASE 3:
+English and Hindi grammar systems.
+
+PHASE 4:
+Semantics, sentence structures, and intent understanding.
+
+PHASE 5:
+Dialogue, context, pragmatics, and multilingual knowledge.
+
+PHASE 6:
+Tokenizer and text-processing foundation.
+
+PHASE 7:
+Dataset preparation and validation pipeline.
+
+PHASE 8:
+C++23 database managers and indexing.
+
+PHASE 9:
+Future Language Engine integration interfaces.
+
+PHASE 10:
+Complete tests, performance checks, and implementation report.
+
+---
+
+22. FINAL ACCEPTANCE CRITERIA
+
+The task is complete only when:
+
+- All specified directories are created.
+- All required schemas are implemented.
+- All database modules contain meaningful structured data.
+- English, Hindi, and Hinglish foundations are populated.
+- Grammar and morphology records are usable.
+- Semantic and intent records are linked.
+- Multi-turn dialogue examples are available.
+- Tokenizer and normalization components work.
+- Dataset import and validation pipelines work.
+- HBIN files are generated and validated.
+- C++23 managers compile and pass tests.
+- Database loading remains selective and memory-bounded.
+- All source datasets have provenance metadata.
+- Future Language Engine interfaces are documented and tested.
+
+Provide a final implementation report containing:
+
+1. Created folder structure.
+2. Implemented database modules.
+3. Actual record counts by category and language.
+4. Dataset sources and licenses.
+5. Verified versus synthetic data counts.
+6. Missing or incomplete data.
+7. Build and test results.
+8. Memory and performance measurements.
+9. Known limitations.
+10. Exact next development steps.
+
+IMPORTANT FINAL INSTRUCTION:
+
+Prioritize the quality, correctness, structure, and extensibility of conversational language knowledge.
+
+Do not rush to claim complete vocabulary or complete language understanding.
+
+Build a reliable foundation first. FRIDAY's immediate development priority is learning how language works, how people communicate, how meaning is constructed, and how conversations remain coherent across multiple turns.

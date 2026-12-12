@@ -1,0 +1,661 @@
+#include "friday/dataset_pipeline/dataset_pipeline.hpp"
+
+#include <cctype>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include "friday/tokenizer/unicode_processor.hpp"
+
+namespace friday::dataset_pipeline {
+
+namespace {
+
+struct JsonValue {
+  enum class Type { Null, Bool, Number, String, Array, Object };
+  Type type{Type::Null};
+  bool bool_val{false};
+  double num_val{0.0};
+  std::string str_val;
+  std::vector<JsonValue> arr_val;
+  std::unordered_map<std::string, JsonValue> obj_val;
+
+  [[nodiscard]] std::string AsString(const std::string& def = "") const {
+    return type == Type::String ? str_val : def;
+  }
+  [[nodiscard]] bool AsBool(bool def = false) const {
+    return type == Type::Bool ? bool_val : def;
+  }
+  [[nodiscard]] double AsDouble(double def = 0.0) const {
+    return type == Type::Number ? num_val : def;
+  }
+  [[nodiscard]] std::uint32_t AsUInt(std::uint32_t def = 0) const {
+    return type == Type::Number ? static_cast<std::uint32_t>(num_val) : def;
+  }
+  [[nodiscard]] std::vector<std::string> AsStringArray() const {
+    std::vector<std::string> out;
+    if (type != Type::Array) return out;
+    out.reserve(arr_val.size());
+    for (const auto& item : arr_val) {
+      if (item.type == Type::String) out.push_back(item.str_val);
+    }
+    return out;
+  }
+  [[nodiscard]] const JsonValue& Field(const std::string& key) const {
+    static const JsonValue kNull{};
+    if (type != Type::Object) return kNull;
+    auto it = obj_val.find(key);
+    return it == obj_val.end() ? kNull : it->second;
+  }
+};
+
+class JsonParser {
+ public:
+  explicit JsonParser(std::string_view src) : src_(src) {}
+
+  [[nodiscard]] bool Parse(JsonValue& out) {
+    SkipWs();
+    if (!ParseValue(out)) return false;
+    SkipWs();
+    return pos_ == src_.size();
+  }
+
+ private:
+  void SkipWs() {
+    while (pos_ < src_.size() &&
+           std::isspace(static_cast<unsigned char>(src_[pos_]))) {
+      ++pos_;
+    }
+  }
+
+  bool ParseValue(JsonValue& out) {
+    SkipWs();
+    if (pos_ >= src_.size()) return false;
+    const char c = src_[pos_];
+    if (c == '{') return ParseObject(out);
+    if (c == '[') return ParseArray(out);
+    if (c == '"') {
+      out.type = JsonValue::Type::String;
+      return ParseString(out.str_val);
+    }
+    if (c == 't' && src_.substr(pos_, 4) == "true") {
+      pos_ += 4;
+      out.type = JsonValue::Type::Bool;
+      out.bool_val = true;
+      return true;
+    }
+    if (c == 'f' && src_.substr(pos_, 5) == "false") {
+      pos_ += 5;
+      out.type = JsonValue::Type::Bool;
+      out.bool_val = false;
+      return true;
+    }
+    if (c == 'n' && src_.substr(pos_, 4) == "null") {
+      pos_ += 4;
+      out.type = JsonValue::Type::Null;
+      return true;
+    }
+    if (c == '-' || std::isdigit(static_cast<unsigned char>(c))) {
+      return ParseNumber(out);
+    }
+    return false;
+  }
+
+  bool ParseString(std::string& out) {
+    if (pos_ >= src_.size() || src_[pos_] != '"') return false;
+    ++pos_;
+    out.clear();
+    while (pos_ < src_.size()) {
+      const char c = src_[pos_++];
+      if (c == '"') return true;
+      if (c == '\\') {
+        if (pos_ >= src_.size()) return false;
+        const char esc = src_[pos_++];
+        switch (esc) {
+          case '"': out.push_back('"'); break;
+          case '\\': out.push_back('\\'); break;
+          case '/': out.push_back('/'); break;
+          case 'n': out.push_back('\n'); break;
+          case 'r': out.push_back('\r'); break;
+          case 't': out.push_back('\t'); break;
+          default: out.push_back(esc); break;
+        }
+      } else {
+        out.push_back(c);
+      }
+    }
+    return false;
+  }
+
+  bool ParseNumber(JsonValue& out) {
+    const std::size_t start = pos_;
+    if (src_[pos_] == '-') ++pos_;
+    while (pos_ < src_.size() &&
+           (std::isdigit(static_cast<unsigned char>(src_[pos_])) || src_[pos_] == '.' ||
+            src_[pos_] == 'e' || src_[pos_] == 'E' || src_[pos_] == '+' || src_[pos_] == '-')) {
+      ++pos_;
+    }
+    std::string num_str(src_.substr(start, pos_ - start));
+    out.type = JsonValue::Type::Number;
+    out.num_val = std::stod(num_str);
+    return true;
+  }
+
+  bool ParseArray(JsonValue& out) {
+    ++pos_;  // '['
+    out.type = JsonValue::Type::Array;
+    out.arr_val.clear();
+    SkipWs();
+    if (pos_ < src_.size() && src_[pos_] == ']') {
+      ++pos_;
+      return true;
+    }
+    while (pos_ < src_.size()) {
+      JsonValue item;
+      if (!ParseValue(item)) return false;
+      out.arr_val.push_back(std::move(item));
+      SkipWs();
+      if (pos_ < src_.size() && src_[pos_] == ',') {
+        ++pos_;
+        continue;
+      }
+      if (pos_ < src_.size() && src_[pos_] == ']') {
+        ++pos_;
+        return true;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  bool ParseObject(JsonValue& out) {
+    ++pos_;  // '{'
+    out.type = JsonValue::Type::Object;
+    out.obj_val.clear();
+    SkipWs();
+    if (pos_ < src_.size() && src_[pos_] == '}') {
+      ++pos_;
+      return true;
+    }
+    while (pos_ < src_.size()) {
+      SkipWs();
+      std::string key;
+      if (!ParseString(key)) return false;
+      SkipWs();
+      if (pos_ >= src_.size() || src_[pos_] != ':') return false;
+      ++pos_;
+      JsonValue val;
+      if (!ParseValue(val)) return false;
+      out.obj_val.emplace(std::move(key), std::move(val));
+      SkipWs();
+      if (pos_ < src_.size() && src_[pos_] == ',') {
+        ++pos_;
+        continue;
+      }
+      if (pos_ < src_.size() && src_[pos_] == '}') {
+        ++pos_;
+        return true;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  std::string_view src_;
+  std::size_t pos_{0};
+};
+
+std::vector<std::string> SplitDelim(std::string_view s, char delim) {
+  std::vector<std::string> parts;
+  std::size_t start = 0;
+  while (start <= s.size()) {
+    const std::size_t end = s.find(delim, start);
+    if (end == std::string_view::npos) {
+      parts.emplace_back(s.substr(start));
+      break;
+    }
+    parts.emplace_back(s.substr(start, end - start));
+    start = end + 1;
+  }
+  return parts;
+}
+
+std::vector<std::string> CleanPipeList(std::string_view s) {
+  std::vector<std::string> out;
+  if (s.empty() || s == "-") return out;
+  for (auto& item : SplitDelim(s, '|')) {
+    if (!item.empty() && item != "-") {
+      out.push_back(std::move(item));
+    }
+  }
+  return out;
+}
+
+core::Result<std::vector<JsonValue>> ReadJsonlFile(const std::filesystem::path& path) {
+  std::ifstream in(path);
+  if (!in.is_open()) {
+    return core::Result<std::vector<JsonValue>>::Error(core::ErrorCode::NotFound,
+                                                      "Missing JSONL file: " + path.string());
+  }
+  std::vector<JsonValue> rows;
+  std::string line;
+  std::size_t lineno = 0;
+  while (std::getline(in, line)) {
+    ++lineno;
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    bool blank = true;
+    for (unsigned char c : line) {
+      if (!std::isspace(c)) {
+        blank = false;
+        break;
+      }
+    }
+    if (blank) continue;
+    JsonParser parser(line);
+    JsonValue obj;
+    if (!parser.Parse(obj) || obj.type != JsonValue::Type::Object) {
+      return core::Result<std::vector<JsonValue>>::Error(
+          core::ErrorCode::StorageCorruption,
+          "Malformed JSONL at " + path.filename().string() + ":" + std::to_string(lineno));
+    }
+    rows.push_back(std::move(obj));
+  }
+  return core::Result<std::vector<JsonValue>>::Ok(std::move(rows));
+}
+
+}  // namespace
+
+core::Result<std::vector<database::CharacterRecord>>
+DatasetImporter::GenerateUnicodeBaselineCharacters() {
+  std::vector<database::CharacterRecord> chars;
+
+  auto push_cp = [&](const std::string& id, std::uint32_t cp, const std::string& script,
+                     const std::string& category, const std::string& fold,
+                     const std::string& ipa, const std::string& roman, bool comb, bool bound) {
+    database::CharacterRecord r{};
+    r.char_id = id;
+    r.codepoint = cp;
+    r.utf8_char = tokenizer::UnicodeProcessor::EncodeUtf8(cp);
+    r.script = script;
+    r.category = category;
+    r.case_fold = fold;
+    r.phonetic_ipa = ipa;
+    r.romanized = roman;
+    r.is_combining = comb;
+    r.is_word_boundary = bound;
+    r.source_id = "SRC-UNI-15";
+    chars.push_back(std::move(r));
+  };
+
+  // Latin uppercase A-Z & lowercase a-z
+  for (std::uint32_t cp = 'A'; cp <= 'Z'; ++cp) {
+    const bool is_vow = (cp == 'A' || cp == 'E' || cp == 'I' || cp == 'O' || cp == 'U');
+    char id_buf[24];
+    std::snprintf(id_buf, sizeof(id_buf), "CHR-LAT-%04X", cp);
+    std::string fold(1, static_cast<char>(cp + 32));
+    push_cp(id_buf, cp, "Latin", is_vow ? "vowel" : "consonant", fold, "", fold, false, false);
+  }
+  for (std::uint32_t cp = 'a'; cp <= 'z'; ++cp) {
+    const bool is_vow = (cp == 'a' || cp == 'e' || cp == 'i' || cp == 'o' || cp == 'u');
+    char id_buf[24];
+    std::snprintf(id_buf, sizeof(id_buf), "CHR-LAT-%04X", cp);
+    std::string lower(1, static_cast<char>(cp));
+    push_cp(id_buf, cp, "Latin", is_vow ? "vowel" : "consonant", lower, "", lower, false, false);
+  }
+  // ASCII digits & punctuation/whitespace
+  for (std::uint32_t cp = '0'; cp <= '9'; ++cp) {
+    char id_buf[24];
+    std::snprintf(id_buf, sizeof(id_buf), "CHR-DIG-%04X", cp);
+    std::string ch(1, static_cast<char>(cp));
+    push_cp(id_buf, cp, "Common", "digit", ch, "", ch, false, false);
+  }
+  for (std::uint32_t cp : std::vector<std::uint32_t>{' ', '.', ',', '?', '!', '-', '\'', ':', ';'}) {
+    char id_buf[24];
+    std::snprintf(id_buf, sizeof(id_buf), "CHR-COM-%04X", cp);
+    const std::string cat = (cp == ' ') ? "whitespace" : "punctuation";
+    push_cp(id_buf, cp, "Common", cat, "", "", "", false, true);
+  }
+
+  // Devanagari core block (U+0901..U+094D, digits U+0966..U+096F, dandas U+0964..U+0965)
+  for (std::uint32_t cp = 0x0901U; cp <= 0x094DU; ++cp) {
+    if ((cp >= 0x090DU && cp <= 0x090EU) || cp == 0x0912U || cp == 0x0929U ||
+        cp == 0x0931U || cp == 0x0934U || (cp >= 0x093AU && cp <= 0x093BU) ||
+        cp == 0x093DU || cp == 0x0946U || cp == 0x094AU) {
+      continue;  // Keep core modern Hindi Devanagari subset
+    }
+    char id_buf[24];
+    std::snprintf(id_buf, sizeof(id_buf), "CHR-DEV-%04X", cp);
+    std::string cat = "consonant";
+    bool comb = false;
+    bool bound = false;
+    if (cp == 0x094DU) {
+      cat = "virama";
+      comb = true;
+    } else if (tokenizer::UnicodeProcessor::IsDevanagariMatra(cp)) {
+      cat = (cp <= 0x0903U || cp == 0x093CU) ? "diacritic" : "matra";
+      comb = true;
+    } else if (cp >= 0x0905U && cp <= 0x0914U) {
+      cat = "vowel";
+    }
+    push_cp(id_buf, cp, "Devanagari", cat, "", "", "", comb, bound);
+  }
+  push_cp("CHR-DEV-0964", 0x0964U, "Devanagari", "punctuation", "", "", ".", false, true);
+  push_cp("CHR-DEV-0965", 0x0965U, "Devanagari", "punctuation", "", "", "||", false, true);
+  for (std::uint32_t cp = 0x0966U; cp <= 0x096FU; ++cp) {
+    char id_buf[24];
+    std::snprintf(id_buf, sizeof(id_buf), "CHR-DEV-%04X", cp);
+    std::string dig(1, static_cast<char>('0' + (cp - 0x0966U)));
+    push_cp(id_buf, cp, "Devanagari", "digit", dig, "", dig, false, false);
+  }
+
+  return core::Result<std::vector<database::CharacterRecord>>::Ok(std::move(chars));
+}
+
+core::Result<SourceBundle> DatasetImporter::ImportSourceDirectory(
+    const std::filesystem::path& source_root) {
+  SourceBundle bundle{};
+
+  auto chars = GenerateUnicodeBaselineCharacters();
+  if (!chars.ok()) {
+    return core::Result<SourceBundle>::Error(chars.status.code, chars.status.message);
+  }
+  bundle.characters = std::move(chars.value);
+
+  // 1. Provenance
+  {
+    auto rows = ReadJsonlFile(source_root / "source_manifest" / "provenance.jsonl");
+    if (!rows.ok()) return core::Result<SourceBundle>::Error(rows.status.code, rows.status.message);
+    for (const auto& j : rows.value) {
+      database::ProvenanceRecord p{};
+      p.source_id = j.Field("source_id").AsString();
+      p.source_name = j.Field("source_name").AsString();
+      p.source_url = j.Field("source_url").AsString();
+      p.license = j.Field("license").AsString();
+      p.retrieval_date = j.Field("retrieval_date").AsString();
+      p.version = j.Field("version").AsString();
+      p.attribution = j.Field("attribution").AsString();
+      p.processing_history = j.Field("processing_history").AsString();
+      p.verified_linguistic = j.Field("verified_linguistic").AsBool(true);
+      bundle.provenance.push_back(std::move(p));
+    }
+  }
+
+  // 2. Vocabulary TSV
+  {
+    const auto tsv_path = source_root / "vocabulary" / "core_vocabulary.tsv";
+    std::ifstream in(tsv_path);
+    if (!in.is_open()) {
+      return core::Result<SourceBundle>::Error(core::ErrorCode::NotFound,
+                                               "Missing core_vocabulary.tsv");
+    }
+    std::string line;
+    while (std::getline(in, line)) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      if (line.empty() || line[0] == '#') continue;
+      auto cols = SplitDelim(line, '\t');
+      if (cols.size() < 24) {
+        return core::Result<SourceBundle>::Error(core::ErrorCode::StorageCorruption,
+                                                 "Malformed TSV row in core_vocabulary.tsv");
+      }
+      database::LexicalRecord r{};
+      r.word_id = cols[0];
+      r.canonical = cols[1];
+      r.normalized = tokenizer::UnicodeProcessor::Normalize(r.canonical).normalized_text;
+      r.language = cols[2];
+      r.script = cols[3];
+      r.transliteration = cols[4];
+      r.ipa = cols[5];
+      r.pos = cols[6];
+      const auto syns = CleanPipeList(cols[13]);
+      const auto ants = CleanPipeList(cols[14]);
+      const auto exs = CleanPipeList(cols[15]);
+      std::size_t sidx = 0;
+      for (const auto& raw_sense : CleanPipeList(cols[7])) {
+        database::LexicalSense s{};
+        const auto colon = raw_sense.find(':');
+        const auto dbl_colon = raw_sense.find("::");
+        const auto lb = raw_sense.find('[');
+        const auto rb = raw_sense.find(']');
+        s.sense_id = (colon != std::string::npos) ? raw_sense.substr(0, colon)
+                                                  : ("S" + std::to_string(sidx + 1));
+        const std::size_t def_start = (colon != std::string::npos) ? colon + 1 : 0;
+        const std::size_t def_end =
+            (lb != std::string::npos) ? lb
+                                      : ((dbl_colon != std::string::npos) ? dbl_colon : raw_sense.size());
+        if (def_end > def_start) {
+          s.definition = raw_sense.substr(def_start, def_end - def_start);
+        }
+        if (lb != std::string::npos && rb != std::string::npos && rb > lb) {
+          s.context_domain = raw_sense.substr(lb + 1, rb - lb - 1);
+        }
+        if (dbl_colon != std::string::npos && dbl_colon + 2 < raw_sense.size()) {
+          s.example = raw_sense.substr(dbl_colon + 2);
+        } else if (sidx < exs.size()) {
+          s.example = exs[sidx];
+        }
+        s.synonyms = syns;
+        s.antonyms = ants;
+        r.senses.push_back(std::move(s));
+        ++sidx;
+      }
+      r.root_word = (cols[8] == "-") ? "" : cols[8];
+      r.prefixes = (cols[9] == "-") ? "" : cols[9];
+      r.suffixes = (cols[10] == "-") ? "" : cols[10];
+      r.inflected_forms = CleanPipeList(cols[11]);
+      r.derived_forms = CleanPipeList(cols[12]);
+      r.frequency_rank = static_cast<std::uint32_t>(std::stoul(cols[16]));
+      r.register_type = cols[17];
+      r.domain = cols[18];
+      r.related_word_ids = CleanPipeList(cols[19]);
+      r.source_id = cols[20];
+      r.confidence = std::stof(cols[21]);
+      r.verified = (cols[22] == "1" || cols[22] == "true");
+      r.is_synthetic = (cols[23] == "1" || cols[23] == "true");
+      bundle.vocabulary.push_back(std::move(r));
+    }
+  }
+
+  // 3. Morphology JSONL
+  {
+    auto rows = ReadJsonlFile(source_root / "vocabulary" / "morphology_rules.jsonl");
+    if (!rows.ok()) return core::Result<SourceBundle>::Error(rows.status.code, rows.status.message);
+    for (const auto& j : rows.value) {
+      database::MorphologyRecord r{};
+      r.morph_id = j.Field("morph_id").AsString();
+      r.language = j.Field("language").AsString();
+      r.morph_type = j.Field("morph_type").AsString();
+      r.morpheme = j.Field("morpheme").AsString();
+      r.base_form = j.Field("base_form").AsString();
+      r.transformed_form = j.Field("transformed_form").AsString();
+      r.grammatical_features = j.Field("grammatical_features").AsString();
+      r.example = j.Field("example").AsString();
+      r.source_id = j.Field("source_id").AsString();
+      r.verified = j.Field("verified").AsBool(true);
+      bundle.morphology.push_back(std::move(r));
+    }
+  }
+
+  // 4. Grammar JSONL
+  {
+    auto rows = ReadJsonlFile(source_root / "grammar" / "grammar_rules.jsonl");
+    if (!rows.ok()) return core::Result<SourceBundle>::Error(rows.status.code, rows.status.message);
+    for (const auto& j : rows.value) {
+      database::GrammarRecord r{};
+      r.grammar_id = j.Field("grammar_id").AsString();
+      r.language = j.Field("language").AsString();
+      r.category = j.Field("category").AsString();
+      r.title = j.Field("title").AsString();
+      r.rule_statement = j.Field("rule_statement").AsString();
+      r.structure_pattern = j.Field("structure_pattern").AsString();
+      r.positive_example = j.Field("positive_example").AsString();
+      r.negative_example = j.Field("negative_example").AsString();
+      r.correction_example = j.Field("correction_example").AsString();
+      r.exception_note = j.Field("exception_note").AsString();
+      r.source_id = j.Field("source_id").AsString();
+      r.verified = j.Field("verified").AsBool(true);
+      bundle.grammar.push_back(std::move(r));
+    }
+  }
+
+  // 5. Semantics JSONL
+  {
+    auto rows = ReadJsonlFile(source_root / "semantics" / "semantic_relations.jsonl");
+    if (!rows.ok()) return core::Result<SourceBundle>::Error(rows.status.code, rows.status.message);
+    for (const auto& j : rows.value) {
+      database::SemanticRecord r{};
+      r.semantic_id = j.Field("semantic_id").AsString();
+      r.relation_type = j.Field("relation_type").AsString();
+      r.source_term = j.Field("source_term").AsString();
+      r.target_term = j.Field("target_term").AsString();
+      r.concept_id = j.Field("concept_id").AsString();
+      r.explanation = j.Field("explanation").AsString();
+      r.context_cue = j.Field("context_cue").AsString();
+      r.interchangeable = j.Field("interchangeable").AsBool(false);
+      r.language = j.Field("language").AsString();
+      r.source_id = j.Field("source_id").AsString();
+      r.verified = j.Field("verified").AsBool(true);
+      bundle.semantics.push_back(std::move(r));
+    }
+  }
+
+  // 6. Multilingual JSONL
+  {
+    auto rows = ReadJsonlFile(source_root / "multilingual" / "multilingual_knowledge.jsonl");
+    if (!rows.ok()) return core::Result<SourceBundle>::Error(rows.status.code, rows.status.message);
+    for (const auto& j : rows.value) {
+      database::MultilingualRecord r{};
+      r.multi_id = j.Field("multi_id").AsString();
+      r.record_kind = j.Field("record_kind").AsString();
+      r.concept_id = j.Field("concept_id").AsString();
+      r.english_text = j.Field("english_text").AsString();
+      r.hindi_devanagari = j.Field("hindi_devanagari").AsString();
+      r.hinglish_roman = j.Field("hinglish_roman").AsString();
+      r.grammar_note = j.Field("grammar_note").AsString();
+      r.script_hint = j.Field("script_hint").AsString();
+      r.source_id = j.Field("source_id").AsString();
+      r.verified = j.Field("verified").AsBool(true);
+      bundle.multilingual.push_back(std::move(r));
+    }
+  }
+
+  // 7. Conversational Knowledge JSONL (sentence, intent, dialogue, context, pragmatics, response)
+  {
+    auto rows = ReadJsonlFile(source_root / "dialogue" / "conversational_knowledge.jsonl");
+    if (!rows.ok()) return core::Result<SourceBundle>::Error(rows.status.code, rows.status.message);
+    for (const auto& j : rows.value) {
+      const std::string kind = j.Field("kind").AsString();
+      if (kind == "sentence_pattern") {
+        database::SentencePatternRecord r{};
+        r.pattern_id = j.Field("pattern_id").AsString();
+        r.language = j.Field("language").AsString();
+        r.sentence_type = j.Field("sentence_type").AsString();
+        r.pattern_template = j.Field("pattern_template").AsString();
+        r.word_order = j.Field("word_order").AsString();
+        r.dependency_notes = j.Field("dependency_notes").AsString();
+        r.example = j.Field("example").AsString();
+        r.equivalent_concept_id = j.Field("equivalent_concept_id").AsString();
+        r.source_id = j.Field("source_id").AsString();
+        r.is_synthetic = j.Field("is_synthetic").AsBool(false);
+        bundle.sentence_patterns.push_back(std::move(r));
+      } else if (kind == "intent") {
+        database::IntentRecord r{};
+        r.intent_id = j.Field("intent_id").AsString();
+        r.intent_name = j.Field("intent_name").AsString();
+        r.category = j.Field("category").AsString();
+        r.description = j.Field("description").AsString();
+        r.language = j.Field("language").AsString();
+        r.examples = j.Field("examples").AsStringArray();
+        r.required_slots = j.Field("required_slots").AsStringArray();
+        r.context_requirement = j.Field("context_requirement").AsString();
+        r.related_intents = j.Field("related_intents").AsStringArray();
+        r.ambiguity_condition = j.Field("ambiguity_condition").AsString();
+        r.expected_response_category = j.Field("expected_response_category").AsString();
+        r.source_id = j.Field("source_id").AsString();
+        r.is_synthetic = j.Field("is_synthetic").AsBool(false);
+        bundle.intents.push_back(std::move(r));
+      } else if (kind == "dialogue") {
+        database::DialogueTurnRecord r{};
+        r.conversation_id = j.Field("conversation_id").AsString();
+        r.turn_id = j.Field("turn_id").AsUInt();
+        r.speaker_role = j.Field("speaker_role").AsString();
+        r.original_text = j.Field("original_text").AsString();
+        r.language = j.Field("language").AsString();
+        r.normalized_text = j.Field("normalized_text").AsString();
+        r.intent = j.Field("intent").AsString();
+        r.entities = j.Field("entities").AsStringArray();
+        r.context_references = j.Field("context_references").AsStringArray();
+        r.expected_response_category = j.Field("expected_response_category").AsString();
+        r.grammar_annotation = j.Field("grammar_annotation").AsString();
+        r.semantic_annotation = j.Field("semantic_annotation").AsString();
+        r.source_id = j.Field("source_id").AsString();
+        r.is_synthetic = j.Field("is_synthetic").AsBool(false);
+        bundle.dialogue_turns.push_back(std::move(r));
+      } else if (kind == "context") {
+        database::ContextKnowledgeRecord r{};
+        r.context_id = j.Field("context_id").AsString();
+        r.context_type = j.Field("context_type").AsString();
+        r.language = j.Field("language").AsString();
+        r.prior_turn = j.Field("prior_turn").AsString();
+        r.current_turn = j.Field("current_turn").AsString();
+        r.resolved_target = j.Field("resolved_target").AsString();
+        r.disambiguation_question = j.Field("disambiguation_question").AsString();
+        r.explanation = j.Field("explanation").AsString();
+        r.source_id = j.Field("source_id").AsString();
+        r.is_synthetic = j.Field("is_synthetic").AsBool(false);
+        bundle.context_rules.push_back(std::move(r));
+      } else if (kind == "pragmatics") {
+        database::PragmaticsRecord r{};
+        r.prag_id = j.Field("prag_id").AsString();
+        r.category = j.Field("category").AsString();
+        r.language = j.Field("language").AsString();
+        r.surface_expression = j.Field("surface_expression").AsString();
+        r.intended_meaning = j.Field("intended_meaning").AsString();
+        r.register_level = j.Field("register_level").AsString();
+        r.response_guidance = j.Field("response_guidance").AsString();
+        r.source_id = j.Field("source_id").AsString();
+        r.is_synthetic = j.Field("is_synthetic").AsBool(false);
+        bundle.pragmatics.push_back(std::move(r));
+      } else if (kind == "response") {
+        database::ResponseKnowledgeRecord r{};
+        r.resp_id = j.Field("resp_id").AsString();
+        r.category = j.Field("category").AsString();
+        r.language = j.Field("language").AsString();
+        r.intent = j.Field("intent").AsString();
+        r.pattern = j.Field("pattern").AsString();
+        r.variations = j.Field("variations").AsStringArray();
+        r.coherence_rule = j.Field("coherence_rule").AsString();
+        r.source_id = j.Field("source_id").AsString();
+        r.is_synthetic = j.Field("is_synthetic").AsBool(false);
+        bundle.response_knowledge.push_back(std::move(r));
+      }
+    }
+  }
+
+  // 8. Training Corpus JSONL
+  {
+    auto rows = ReadJsonlFile(source_root / "training_corpus" / "conversational_corpus.jsonl");
+    if (!rows.ok()) return core::Result<SourceBundle>::Error(rows.status.code, rows.status.message);
+    for (const auto& j : rows.value) {
+      database::DatasetSampleRecord r{};
+      r.sample_id = j.Field("sample_id").AsString();
+      r.split = "raw";
+      r.language = j.Field("language").AsString();
+      r.input_text = j.Field("input").AsString();
+      r.context_turns = j.Field("context").AsStringArray();
+      r.intent = j.Field("intent").AsString();
+      r.target_response = j.Field("target_response").AsString();
+      r.quality_score = static_cast<float>(j.Field("quality_score").AsDouble(1.0));
+      r.source_id = j.Field("source_id").AsString();
+      r.license = j.Field("license").AsString();
+      r.is_synthetic = j.Field("is_synthetic").AsBool(false);
+      bundle.corpus_samples.push_back(std::move(r));
+    }
+  }
+
+  return core::Result<SourceBundle>::Ok(std::move(bundle));
+}
+
+}  // namespace friday::dataset_pipeline

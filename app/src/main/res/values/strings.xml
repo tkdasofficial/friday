@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">FRIDAY</string>
+    <string name="tile_label">FRIDAY</string>
+    <string name="notification_channel_name">FRIDAY Voice Assistant</string>
+    <string name="notification_channel_description">Indicates when FRIDAY is actively listening locally.</string>
+    <string name="notification_title_listening">FRIDAY is listening locally</string>
+    <string name="notification_body_listening">Audio stays on-device. Tap Disable to stop microphone capture immediately.</string>
+    <string name="action_disable">Disable</string>
+    <string name="permission_rationale_title">Microphone Access Required</string>
+    <string name="permission_rationale_body">FRIDAY processes speech locally in C++23 and never uploads audio or uses the camera.</string>
+</resources>

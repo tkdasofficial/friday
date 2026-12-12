@@ -1,0 +1,6 @@
+{
+  "name": "FRIDAY",
+  "description": "Offline voice-first female AI assistant with a C++23 core and Heaven Binary Language (.hbin) Rules Registry.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
