@@ -65,6 +65,9 @@ enum class DbBlockType : std::uint16_t {
   SchemaVersionEntry = 0x1E01,
   MigrationEntry = 0x1E02,
   HealthEntry = 0x1E03,
+
+  // RUNTIME CONFIGURATION
+  RuntimeConfigEntry = 0x1F01,
 };
 
 enum class DbFileType : std::uint16_t {
@@ -84,6 +87,7 @@ enum class DbFileType : std::uint16_t {
   DbTrainingShard = 0x001D,
   DbIndex = 0x001E,
   DbSystem = 0x001F,
+  DbConfig = 0x0020,
 };
 
 struct CharacterRecord {
@@ -379,6 +383,32 @@ struct DbStats {
   std::uint64_t disk_block_reads{0};
   std::uint64_t estimated_ram_bytes{0};
   std::string db_version;
+};
+
+struct RuntimeConfig {
+  std::string config_id{"FRIDAY-RUNTIME-CONFIG"};
+  std::uint16_t schema_version{1};
+  std::string version{"1.0.0"};
+  std::string environment{"production"};
+  std::string assistant_identity{"FRIDAY"};
+  std::string voice_profile{"female_default"};
+  bool offline_only{true};
+  bool assistant_enabled_by_default{false};
+  bool strict_integrity_check{true};
+  std::uint32_t rules_cache_capacity{32};
+  std::uint32_t db_cache_entries{64};
+  std::uint32_t db_cache_max_bytes{262144};
+  std::uint32_t audio_sample_rate_hz{16000};
+  std::uint16_t audio_channels{1};
+  std::uint16_t audio_frame_ms{20};
+  std::uint32_t vad_silence_threshold_ms{800};
+  bool echo_cancellation_enabled{true};
+  bool barge_in_enabled{true};
+  std::string default_language{"auto"};
+  std::vector<std::string> supported_languages{"en", "hi", "hinglish"};
+  std::uint16_t max_context_turns{4};
+  std::uint32_t max_memory_budget_mb{64};
+  bool migrated_from_v1{false};
 };
 
 }  // namespace friday::database

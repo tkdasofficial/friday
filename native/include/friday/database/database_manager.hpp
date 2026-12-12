@@ -109,6 +109,7 @@ class DatabaseManager {
 
   [[nodiscard]] core::Status Initialize(const std::filesystem::path& db_root);
   [[nodiscard]] core::Status Reload();
+  void ConfigureCache(std::size_t max_entries, std::size_t max_bytes);
   [[nodiscard]] bool IsInitialized() const noexcept;
   [[nodiscard]] core::Result<std::vector<std::uint8_t>> LoadRecordBlock(const std::string& record_id);
   [[nodiscard]] std::vector<DbIndexEntry> QueryDomain(const std::string& domain) const;

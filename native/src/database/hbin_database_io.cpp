@@ -850,6 +850,103 @@ core::Result<DbVersionInfo> HbinDatabaseCodec::DecodeVersionInfo(std::span<const
                                     });
 }
 
+core::Result<std::vector<std::uint8_t>> HbinDatabaseCodec::EncodeRuntimeConfigV1(
+    const RuntimeConfig& c) {
+  return WrapBlockVersioned(DbBlockType::RuntimeConfigEntry, hbin::kBlockVersionV1,
+                              [&](hbin::ByteWriter& w) {
+                                if (!w.WriteStr16(c.config_id)) return false;
+                                w.WriteU16(c.schema_version);
+                                if (!w.WriteStr16(c.version) ||
+                                    !w.WriteStr16(c.assistant_identity)) {
+                                  return false;
+                                }
+                                w.WriteU8(c.offline_only ? 1U : 0U);
+                                w.WriteU32(c.audio_sample_rate_hz);
+                                w.WriteU16(c.audio_channels);
+                                w.WriteU32(c.rules_cache_capacity);
+                                w.WriteU32(c.db_cache_entries);
+                                return true;
+                              });
+}
+
+core::Result<std::vector<std::uint8_t>> HbinDatabaseCodec::EncodeRuntimeConfig(
+    const RuntimeConfig& c) {
+  return WrapBlockVersioned(DbBlockType::RuntimeConfigEntry, hbin::kBlockVersionV2,
+                              [&](hbin::ByteWriter& w) {
+                                if (!w.WriteStr16(c.config_id)) return false;
+                                w.WriteU16(c.schema_version);
+                                if (!w.WriteStr16(c.version) || !w.WriteStr16(c.environment) ||
+                                    !w.WriteStr16(c.assistant_identity) ||
+                                    !w.WriteStr16(c.voice_profile)) {
+                                  return false;
+                                }
+                                w.WriteU8(c.offline_only ? 1U : 0U);
+                                w.WriteU8(c.assistant_enabled_by_default ? 1U : 0U);
+                                w.WriteU8(c.strict_integrity_check ? 1U : 0U);
+                                w.WriteU32(c.rules_cache_capacity);
+                                w.WriteU32(c.db_cache_entries);
+                                w.WriteU32(c.db_cache_max_bytes);
+                                w.WriteU32(c.audio_sample_rate_hz);
+                                w.WriteU16(c.audio_channels);
+                                w.WriteU16(c.audio_frame_ms);
+                                w.WriteU32(c.vad_silence_threshold_ms);
+                                w.WriteU8(c.echo_cancellation_enabled ? 1U : 0U);
+                                w.WriteU8(c.barge_in_enabled ? 1U : 0U);
+                                if (!w.WriteStr16(c.default_language) ||
+                                    !WriteVecStr(w, c.supported_languages)) {
+                                  return false;
+                                }
+                                w.WriteU16(c.max_context_turns);
+                                w.WriteU32(c.max_memory_budget_mb);
+                                return true;
+                              });
+}
+
+core::Result<RuntimeConfig> HbinDatabaseCodec::DecodeRuntimeConfig(
+    std::span<const std::uint8_t> blk) {
+  return UnwrapBlockVersioned<RuntimeConfig>(
+      blk, DbBlockType::RuntimeConfigEntry,
+      [](hbin::ByteReader& r, std::uint16_t ver_num, RuntimeConfig& out) {
+        if (ver_num == hbin::kBlockVersionV1) {
+          std::uint8_t offline = 0;
+          if (!r.ReadStr16(out.config_id) || !r.ReadU16(out.schema_version) ||
+              !r.ReadStr16(out.version) || !r.ReadStr16(out.assistant_identity) ||
+              !r.ReadU8(offline) || !r.ReadU32(out.audio_sample_rate_hz) ||
+              !r.ReadU16(out.audio_channels) || !r.ReadU32(out.rules_cache_capacity) ||
+              !r.ReadU32(out.db_cache_entries)) {
+            return false;
+          }
+          out.offline_only = (offline != 0U);
+          out.migrated_from_v1 = true;
+          return true;
+        }
+        if (ver_num == hbin::kBlockVersionV2) {
+          std::uint8_t offline = 0, en_def = 0, strict_int = 0, echo = 0, barge = 0;
+          if (!r.ReadStr16(out.config_id) || !r.ReadU16(out.schema_version) ||
+              !r.ReadStr16(out.version) || !r.ReadStr16(out.environment) ||
+              !r.ReadStr16(out.assistant_identity) || !r.ReadStr16(out.voice_profile) ||
+              !r.ReadU8(offline) || !r.ReadU8(en_def) || !r.ReadU8(strict_int) ||
+              !r.ReadU32(out.rules_cache_capacity) || !r.ReadU32(out.db_cache_entries) ||
+              !r.ReadU32(out.db_cache_max_bytes) || !r.ReadU32(out.audio_sample_rate_hz) ||
+              !r.ReadU16(out.audio_channels) || !r.ReadU16(out.audio_frame_ms) ||
+              !r.ReadU32(out.vad_silence_threshold_ms) || !r.ReadU8(echo) ||
+              !r.ReadU8(barge) || !r.ReadStr16(out.default_language) ||
+              !ReadVecStr(r, out.supported_languages) || !r.ReadU16(out.max_context_turns) ||
+              !r.ReadU32(out.max_memory_budget_mb)) {
+            return false;
+          }
+          out.offline_only = (offline != 0U);
+          out.assistant_enabled_by_default = (en_def != 0U);
+          out.strict_integrity_check = (strict_int != 0U);
+          out.echo_cancellation_enabled = (echo != 0U);
+          out.barge_in_enabled = (barge != 0U);
+          out.migrated_from_v1 = false;
+          return true;
+        }
+        return false;
+      });
+}
+
 core::Result<std::vector<std::uint8_t>> HbinDatabaseReader::ReadBlockAt(
     const std::filesystem::path& file_path, std::uint64_t offset, std::uint32_t total_size) {
   if (total_size < hbin::kBlockHeaderSize ||

@@ -40,9 +40,19 @@ RuntimeCoordinator::RuntimeCoordinator()
       voice_coordinator_(std::make_unique<voice::VoiceCoordinator>(
           rule_enforcer_, memory_engine_, llm_engine_, nullptr)) {}
 
+void RuntimeCoordinator::ApplyActiveConfigLocked() {
+  const auto cfg = config_manager_.GetConfig();
+  db_manager_.ConfigureCache(cfg.db_cache_entries, cfg.db_cache_max_bytes);
+  audio_pipeline_.SetEndpointSilenceThresholdMs(cfg.vad_silence_threshold_ms);
+}
+
 Status RuntimeCoordinator::Initialize(const std::filesystem::path& rules_root,
-                                      const std::filesystem::path& db_root) {
+                                      const std::filesystem::path& db_root,
+                                      const std::filesystem::path& config_hbin_path) {
   std::lock_guard lock(mutex_);
+  config_manager_.LoadWithSafeFallback(config_hbin_path);
+  ApplyActiveConfigLocked();
+
   auto st = rules_manager_.Initialize(rules_root);
   if (!st.ok()) {
     state_ = AssistantState::Error;
@@ -81,6 +91,32 @@ Status RuntimeCoordinator::Initialize(const std::filesystem::path& rules_root,
   last_error_code_ = "OK";
   last_error_message_.clear();
   last_rule_checked_ = "FRD-CORE-011";
+  return Status::Ok();
+}
+
+Status RuntimeCoordinator::ReloadConfig(const std::filesystem::path& config_hbin_path) {
+  std::lock_guard lock(mutex_);
+  auto st = config_manager_.LoadFromHbin(config_hbin_path);
+  if (!st.ok()) {
+    last_error_code_ = std::string(ToString(st.code));
+    last_error_message_ = st.message;
+    return st;
+  }
+  ApplyActiveConfigLocked();
+  return Status::Ok();
+}
+
+Status RuntimeCoordinator::SafeUpdateConfigFromJsonl(
+    const std::filesystem::path& jsonl_path,
+    const std::filesystem::path& target_hbin_path) {
+  std::lock_guard lock(mutex_);
+  auto st = config_manager_.SafeUpdateFromJsonl(jsonl_path, target_hbin_path);
+  if (!st.ok()) {
+    last_error_code_ = std::string(ToString(st.code));
+    last_error_message_ = st.message;
+    return st;
+  }
+  ApplyActiveConfigLocked();
   return Status::Ok();
 }
 
@@ -457,6 +493,7 @@ RuntimeSnapshot RuntimeCoordinator::GetSnapshot() const {
   const auto db_stats = db_manager_.GetStats();
   const auto audio_stats = audio_pipeline_.GetStatus();
   const auto v_stats = voice_coordinator_->GetStats();
+  const auto cfg_status = config_manager_.GetStatus();
   return RuntimeSnapshot{
       .state = state_,
       .voice_state = v_stats.voice_state,
@@ -481,6 +518,9 @@ RuntimeSnapshot RuntimeCoordinator::GetSnapshot() const {
       .vad_speech_active = v_stats.vad_active || audio_stats.vad_speech_active,
       .tts_active = v_stats.tts_active || audio_stats.tts_active,
       .last_rule_checked = last_rule_checked_,
+      .config_loaded = cfg_status.loaded_from_hbin,
+      .config_using_defaults = cfg_status.using_safe_defaults,
+      .config_version = cfg_status.version,
   };
 }
 

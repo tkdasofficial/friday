@@ -9,6 +9,7 @@
 
 #include "friday/ai_engine/llm_engine.hpp"
 #include "friday/audio/audio_pipeline.hpp"
+#include "friday/config/config_manager.hpp"
 #include "friday/core/status.hpp"
 #include "friday/database/database_manager.hpp"
 #include "friday/language/language_engine.hpp"
@@ -44,6 +45,9 @@ struct RuntimeSnapshot {
   bool vad_speech_active{false};
   bool tts_active{false};
   std::string last_rule_checked;
+  bool config_loaded{false};
+  bool config_using_defaults{true};
+  std::string config_version{"1.0.0"};
 };
 
 // Single RuntimeCoordinator managing FRIDAY's state machine and native modules.
@@ -52,7 +56,12 @@ class RuntimeCoordinator {
   RuntimeCoordinator();
 
   [[nodiscard]] Status Initialize(const std::filesystem::path& rules_root,
-                                  const std::filesystem::path& db_root = {});
+                                  const std::filesystem::path& db_root = {},
+                                  const std::filesystem::path& config_hbin_path = {});
+  [[nodiscard]] Status ReloadConfig(const std::filesystem::path& config_hbin_path);
+  [[nodiscard]] Status SafeUpdateConfigFromJsonl(
+      const std::filesystem::path& jsonl_path,
+      const std::filesystem::path& target_hbin_path);
   [[nodiscard]] Status Start(bool mic_permission_granted, bool fgs_eligible);
   [[nodiscard]] Status Stop();
   void SetPausedRestricted(const std::string& reason);
@@ -93,14 +102,21 @@ class RuntimeCoordinator {
   [[nodiscard]] voice::VoiceCoordinator& voice_coordinator() noexcept {
     return *voice_coordinator_;
   }
+  [[nodiscard]] config::ConfigManager& config_manager() noexcept { return config_manager_; }
+  [[nodiscard]] const config::ConfigManager& config_manager() const noexcept {
+    return config_manager_;
+  }
 
  private:
+  void ApplyActiveConfigLocked();
+
   mutable std::mutex mutex_;
   AssistantState state_{AssistantState::Disabled};
   std::string last_error_code_{"OK"};
   std::string last_error_message_{};
   std::string last_rule_checked_{};
 
+  config::ConfigManager config_manager_;
   rules::RulesManager rules_manager_;
   rules::RuleEnforcer rule_enforcer_;
   database::DatabaseManager db_manager_;

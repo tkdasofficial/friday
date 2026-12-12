@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -48,10 +49,29 @@ JNIEXPORT jint JNICALL Java_com_friday_nativebridge_FridayNativeBridge_nativeCre
   std::lock_guard lock(g_lifecycle_mutex);
   const std::string rules_path = JStringToStd(env, rulesRootPath);
   const std::string db_path = JStringToStd(env, dbRootPath);
+  const std::filesystem::path config_path =
+      std::filesystem::path(rules_path).parent_path() / "config" / "friday.hbin";
   auto coord = std::make_shared<friday::core::RuntimeCoordinator>();
-  const auto st = coord->Initialize(rules_path, db_path);
+  const auto st = coord->Initialize(rules_path, db_path, config_path);
   g_coordinator = std::move(coord);
   return static_cast<jint>(st.code);
+}
+
+JNIEXPORT jint JNICALL Java_com_friday_nativebridge_FridayNativeBridge_nativeLoadConfigHbin(
+    JNIEnv* env, jobject /*thiz*/, jstring configHbinPath) {
+  auto coord = AcquireCoordinator();
+  if (!coord) return static_cast<jint>(friday::core::ErrorCode::ServiceRestricted);
+  return static_cast<jint>(coord->ReloadConfig(JStringToStd(env, configHbinPath)).code);
+}
+
+JNIEXPORT jint JNICALL Java_com_friday_nativebridge_FridayNativeBridge_nativeUpdateConfigFromJsonl(
+    JNIEnv* env, jobject /*thiz*/, jstring jsonlPath, jstring targetHbinPath) {
+  auto coord = AcquireCoordinator();
+  if (!coord) return static_cast<jint>(friday::core::ErrorCode::ServiceRestricted);
+  return static_cast<jint>(
+      coord->SafeUpdateConfigFromJsonl(JStringToStd(env, jsonlPath),
+                                       JStringToStd(env, targetHbinPath))
+          .code);
 }
 
 JNIEXPORT jint JNICALL Java_com_friday_nativebridge_FridayNativeBridge_nativeStart(
@@ -186,7 +206,10 @@ JNIEXPORT jstring JNICALL Java_com_friday_nativebridge_FridayNativeBridge_native
   json += "\"lastErrorCode\":\"" + s.last_error_code + "\",";
   json += "\"framesProcessed\":" + std::to_string(s.frames_processed) + ",";
   json += "\"vadActive\":" + std::string(s.vad_speech_active ? "true" : "false") + ",";
-  json += "\"ttsActive\":" + std::string(s.tts_active ? "true" : "false");
+  json += "\"ttsActive\":" + std::string(s.tts_active ? "true" : "false") + ",";
+  json += "\"configLoaded\":" + std::string(s.config_loaded ? "true" : "false") + ",";
+  json += "\"configUsingDefaults\":" + std::string(s.config_using_defaults ? "true" : "false") + ",";
+  json += "\"configVersion\":\"" + EscapeJsonString(s.config_version) + "\"";
   json += "}";
   return env->NewStringUTF(json.c_str());
 }

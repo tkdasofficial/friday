@@ -89,6 +89,35 @@ class FridayShellRobolectricTest {
         assertTrue("Expected VOCABULARY assets in list, got: $dbVocab", dbVocab.contains("english_words.hbin"))
         val rulesReg = context.assets.list("RULES/REGISTRY")?.toSet() ?: emptySet()
         assertTrue("Expected RULES/REGISTRY assets in list, got: $rulesReg", rulesReg.contains("rules_manifest.hbin"))
+
+        val configHeader = ByteArray(4)
+        val configRead = context.assets.open("config/friday.hbin").use { it.read(configHeader) }
+        assertEquals("Failed to read config/friday.hbin header", 4, configRead)
+        assertEquals("Invalid HBIN magic in config/friday.hbin", "HBIN", String(configHeader, Charsets.US_ASCII))
+    }
+
+    @Test
+    fun `config hbin installs to app storage and recovers when missing or corrupted`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val targetConfig = java.io.File(context.filesDir, "config/friday.hbin")
+        if (targetConfig.exists()) targetConfig.delete()
+
+        val installed = kotlinx.coroutines.runBlocking {
+            FridayNativeBridge.syncConfigToAppStorage(context)
+        }
+        assertTrue("Installed config file must exist", installed.exists())
+        assertTrue("Installed config file must be >= 32 bytes", installed.length() >= 32L)
+        val installedBytes = installed.readBytes()
+        assertEquals("HBIN", String(installedBytes, 0, 4, Charsets.US_ASCII))
+
+        // Corrupt header on disk and confirm sync repairs it from bundled asset
+        installed.writeBytes(byteArrayOf('B'.code.toByte(), 'A'.code.toByte(), 'D'.code.toByte(), 0))
+        val repaired = kotlinx.coroutines.runBlocking {
+            FridayNativeBridge.syncConfigToAppStorage(context)
+        }
+        val repairedBytes = repaired.readBytes()
+        assertEquals("HBIN", String(repairedBytes, 0, 4, Charsets.US_ASCII))
+        assertTrue("Repaired config must restore full HBIN length", repairedBytes.size >= 32)
     }
 
     @Test

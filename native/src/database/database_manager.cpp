@@ -439,6 +439,11 @@ std::vector<DbIndexEntry> DatabaseManager::QueryFile(const std::string& rel_path
   return index_.FindByRelativePath(rel_path);
 }
 
+void DatabaseManager::ConfigureCache(std::size_t max_entries, std::size_t max_bytes) {
+  std::unique_lock lock(mutex_);
+  cache_.Configure(max_entries, max_bytes);
+}
+
 DbStats DatabaseManager::GetStats() const {
   std::shared_lock lock(mutex_);
   return DbStats{

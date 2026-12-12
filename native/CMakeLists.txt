@@ -37,6 +37,7 @@ add_library(friday_core_lib STATIC
     src/language/language_pipeline.cpp
     src/memory/memory_engine.cpp
     src/ai_engine/llm_engine.cpp
+    src/config/config_manager.cpp
     src/core/runtime_coordinator.cpp
     src/database/hbin_database_io.cpp
     src/database/database_manager.cpp
@@ -114,4 +115,19 @@ else()
     target_link_libraries(dataset_pipeline_cli PRIVATE
         friday_core_lib
     )
+
+    add_executable(friday_config_cli
+        src/config/friday_config_cli.cpp
+    )
+    target_link_libraries(friday_config_cli PRIVATE
+        friday_core_lib
+    )
+
+    add_executable(config_tests
+        tests/config_tests.cpp
+    )
+    target_link_libraries(config_tests PRIVATE
+        friday_core_lib
+    )
+    add_test(NAME ConfigTests COMMAND config_tests ${CMAKE_CURRENT_SOURCE_DIR}/..)
 endif()

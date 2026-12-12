@@ -30,6 +30,9 @@ data class RuntimeSnapshot(
     val vadActive: Boolean = false,
     val ttsActive: Boolean = false,
     val nativeLoaded: Boolean = false,
+    val configLoaded: Boolean = false,
+    val configUsingDefaults: Boolean = true,
+    val configVersion: String = "1.0.0",
 )
 
 object FridayNativeBridge {
@@ -66,6 +69,7 @@ object FridayNativeBridge {
             val targetDbDir = File(context.filesDir, "DATABASE/CONVERSATIONAL")
             extractAssetsDir(context.assets, "RULES", targetRulesDir)
             extractAssetsDir(context.assets, "DATABASE/CONVERSATIONAL", targetDbDir)
+            syncConfigToAppStorage(context)
             listOf(
                 "CACHE/vocabulary_cache",
                 "CACHE/grammar_cache",
@@ -143,6 +147,60 @@ object FridayNativeBridge {
         return code
     }
 
+    fun loadConfigHbin(configHbinPath: String): Int {
+        if (!libraryLoaded || !initialized) return 6
+        val code = nativeLoadConfigHbin(configHbinPath)
+        refreshSnapshot()
+        return code
+    }
+
+    fun updateConfigFromJsonl(jsonlPath: String, targetHbinPath: String): Int {
+        if (!libraryLoaded || !initialized) return 6
+        val code = nativeUpdateConfigFromJsonl(jsonlPath, targetHbinPath)
+        refreshSnapshot()
+        return code
+    }
+
+    suspend fun syncConfigToAppStorage(context: Context): File = withContext(Dispatchers.IO) {
+        val configDir = File(context.filesDir, "config")
+        if (!configDir.exists()) configDir.mkdirs()
+        val targetConfig = File(configDir, "friday.hbin")
+        if (hasValidHbinHeader(targetConfig)) {
+            return@withContext targetConfig
+        }
+        val tempFile = File(configDir, "friday.hbin.tmp")
+        runCatching {
+            context.assets.open("config/friday.hbin").use { input ->
+                tempFile.outputStream().use { output -> input.copyTo(output) }
+            }
+            if (hasValidHbinHeader(tempFile)) {
+                if (targetConfig.exists()) {
+                    targetConfig.delete()
+                }
+                tempFile.renameTo(targetConfig)
+            } else {
+                tempFile.delete()
+            }
+        }.onFailure {
+            tempFile.delete()
+        }
+        targetConfig
+    }
+
+    private fun hasValidHbinHeader(file: File): Boolean {
+        if (!file.exists() || !file.isFile || file.length() < 32L) return false
+        return runCatching {
+            val header = ByteArray(4)
+            file.inputStream().use { input ->
+                if (input.read(header) != 4) return false
+            }
+            header[0] == 'H'.code.toByte() &&
+                header[1] == 'B'.code.toByte() &&
+                header[2] == 'I'.code.toByte() &&
+                header[3] == 'N'.code.toByte()
+        }.getOrDefault(false)
+    }
+
     fun refreshSnapshot() {
         if (!libraryLoaded) return
         val raw = nativeGetSnapshotJson()
@@ -167,6 +225,9 @@ object FridayNativeBridge {
             vadActive = obj.optBoolean("vadActive", false),
             ttsActive = obj.optBoolean("ttsActive", false),
             nativeLoaded = true,
+            configLoaded = obj.optBoolean("configLoaded", false),
+            configUsingDefaults = obj.optBoolean("configUsingDefaults", true),
+            configVersion = obj.optString("configVersion", "1.0.0"),
         )
     }
 
@@ -204,6 +265,8 @@ object FridayNativeBridge {
     private external fun nativeNotifyAudioDeviceError(reason: String)
     private external fun nativeMarkAudioDeviceRecovered()
     private external fun nativeCancelSpeech(): Int
+    private external fun nativeLoadConfigHbin(configHbinPath: String): Int
+    private external fun nativeUpdateConfigFromJsonl(jsonlPath: String, targetHbinPath: String): Int
     private external fun nativeGetSnapshotJson(): String
     private external fun nativeDestroy()
 }

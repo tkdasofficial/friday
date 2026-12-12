@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "schema_id": "FRIDAY-CONFIG-SCHEMA",
+  "schema_version": 1,
+  "min_supported_schema_version": 1,
+  "max_supported_schema_version": 1,
+  "hbin_binding": {
+    "file_type": "0x0020 (DbConfig)",
+    "block_type": "0x1F01 (RuntimeConfigEntry)",
+    "block_version": 2,
+    "target_binary": "config/runtime/friday.hbin"
+  },
+  "mandatory_fields": [
+    "config_id",
+    "schema_version",
+    "version",
+    "assistant_identity",
+    "offline_only",
+    "audio_sample_rate_hz",
+    "audio_channels"
+  ],
+  "fields": {
+    "config_id": {
+      "type": "string",
+      "required": true,
+      "non_empty": true
+    },
+    "schema_version": {
+      "type": "uint16",
+      "required": true,
+      "min": 1,
+      "max": 1
+    },
+    "version": {
+      "type": "string",
+      "required": true,
+      "non_empty": true
+    },
+    "environment": {
+      "type": "string",
+      "required": false,
+      "default": "production",
+      "enum": ["production", "development", "test"]
+    },
+    "assistant_identity": {
+      "type": "string",
+      "required": true,
+      "enum": ["FRIDAY"]
+    },
+    "voice_profile": {
+      "type": "string",
+      "required": false,
+      "default": "female_default",
+      "enum": ["female_default"]
+    },
+    "offline_only": {
+      "type": "boolean",
+      "required": true,
+      "const": true
+    },
+    "assistant_enabled_by_default": {
+      "type": "boolean",
+      "required": false,
+      "default": false
+    },
+    "strict_integrity_check": {
+      "type": "boolean",
+      "required": false,
+      "default": true
+    },
+    "rules_cache_capacity": {
+      "type": "uint32",
+      "required": false,
+      "default": 32,
+      "min": 8,
+      "max": 256
+    },
+    "db_cache_entries": {
+      "type": "uint32",
+      "required": false,
+      "default": 64,
+      "min": 16,
+      "max": 512
+    },
+    "db_cache_max_bytes": {
+      "type": "uint32",
+      "required": false,
+      "default": 262144,
+      "min": 65536,
+      "max": 2097152
+    },
+    "audio_sample_rate_hz": {
+      "type": "uint32",
+      "required": true,
+      "enum": [16000]
+    },
+    "audio_channels": {
+      "type": "uint16",
+      "required": true,
+      "enum": [1]
+    },
+    "audio_frame_ms": {
+      "type": "uint16",
+      "required": false,
+      "default": 20,
+      "min": 10,
+      "max": 40
+    },
+    "vad_silence_threshold_ms": {
+      "type": "uint32",
+      "required": false,
+      "default": 800,
+      "min": 300,
+      "max": 2500
+    },
+    "echo_cancellation_enabled": {
+      "type": "boolean",
+      "required": false,
+      "default": true
+    },
+    "barge_in_enabled": {
+      "type": "boolean",
+      "required": false,
+      "default": true
+    },
+    "default_language": {
+      "type": "string",
+      "required": false,
+      "default": "auto",
+      "enum": ["auto", "en", "hi", "hinglish"]
+    },
+    "supported_languages": {
+      "type": "array<string>",
+      "required": false,
+      "default": ["en", "hi", "hinglish"],
+      "allowed_items": ["en", "hi", "hinglish"]
+    },
+    "max_context_turns": {
+      "type": "uint16",
+      "required": false,
+      "default": 4,
+      "min": 1,
+      "max": 16
+    },
+    "max_memory_budget_mb": {
+      "type": "uint32",
+      "required": false,
+      "default": 64,
+      "min": 16,
+      "max": 512
+    }
+  }
+}

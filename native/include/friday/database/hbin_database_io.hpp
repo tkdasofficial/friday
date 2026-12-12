@@ -75,6 +75,10 @@ class HbinDatabaseCodec {
 
   [[nodiscard]] static core::Result<std::vector<std::uint8_t>> EncodeVersionInfo(const DbVersionInfo& v);
   [[nodiscard]] static core::Result<DbVersionInfo> DecodeVersionInfo(std::span<const std::uint8_t> blk);
+
+  [[nodiscard]] static core::Result<std::vector<std::uint8_t>> EncodeRuntimeConfig(const RuntimeConfig& c);
+  [[nodiscard]] static core::Result<std::vector<std::uint8_t>> EncodeRuntimeConfigV1(const RuntimeConfig& c);
+  [[nodiscard]] static core::Result<RuntimeConfig> DecodeRuntimeConfig(std::span<const std::uint8_t> blk);
 };
 
 class HbinDatabaseReader {

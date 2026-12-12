@@ -99,8 +99,13 @@ val syncDatabaseToAssets = tasks.register<Sync>("syncDatabaseToAssets") {
   into(layout.projectDirectory.dir("src/main/assets/DATABASE/CONVERSATIONAL"))
 }
 
+val syncConfigToAssets = tasks.register<Sync>("syncConfigToAssets") {
+  from(rootProject.layout.projectDirectory.dir("config/runtime"))
+  into(layout.projectDirectory.dir("src/main/assets/config"))
+}
+
 tasks.named("preBuild").configure {
-  dependsOn(syncRulesToAssets, syncDatabaseToAssets)
+  dependsOn(syncRulesToAssets, syncDatabaseToAssets, syncConfigToAssets)
 }
 
 secrets {
