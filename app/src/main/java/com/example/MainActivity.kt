@@ -40,10 +40,6 @@ class MainActivity : ComponentActivity() {
                     uiState = uiState,
                     onToggleAssistant = { viewModel.toggleAssistant(requestPerms) },
                     onRequestPermissions = requestPerms,
-                    onSelectCategory = viewModel::selectCategory,
-                    onSelectTab = viewModel::selectTab,
-                    onSelectKnowledgeQuery = viewModel::runKnowledgeQuery,
-                    onRunDiagnosticProbe = viewModel::runDiagnosticProbe,
                 )
             }
         }

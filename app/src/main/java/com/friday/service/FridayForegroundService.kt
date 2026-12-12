@@ -83,10 +83,10 @@ class FridayForegroundService : Service() {
                 stopAssistant()
                 return@launch
             }
-            val captureOk = audioAdapter.startCapture { _ ->
+            val audioOk = audioAdapter.startAudioSession(applicationContext) { _ ->
                 scope.launch { stopAssistant() }
             }
-            if (!captureOk) {
+            if (!audioOk) {
                 FridayNativeBridge.stopNative()
                 stopAssistant()
                 return@launch
@@ -105,13 +105,13 @@ class FridayForegroundService : Service() {
         scope.launch(Dispatchers.Default) {
             while (isActive && _serviceActive.value) {
                 FridayNativeBridge.refreshSnapshot()
-                delay(400L)
+                delay(250L)
             }
         }
     }
 
     private fun stopAssistant() {
-        audioAdapter.stopCapture()
+        audioAdapter.stopAudioSession()
         FridayNativeBridge.stopNative()
         _serviceActive.value = false
         scope.launch {
@@ -123,7 +123,7 @@ class FridayForegroundService : Service() {
     }
 
     override fun onDestroy() {
-        audioAdapter.stopCapture()
+        audioAdapter.stopAudioSession()
         FridayNativeBridge.stopNative()
         _serviceActive.value = false
         requestTileUpdate(applicationContext)

@@ -7,12 +7,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
 data class RuntimeSnapshot(
     val state: String = "DISABLED",
+    val voiceState: String = "IDLE",
     val rulesReady: Boolean = false,
     val integrityVerified: Boolean = false,
     val totalRules: Int = 0,
@@ -26,56 +26,10 @@ data class RuntimeSnapshot(
     val dbRamBytes: Long = 0L,
     val dbVersion: String = "0.0.0",
     val lastErrorCode: String = "OK",
-    val framesProcessed: Long = 0,
+    val framesProcessed: Long = 0L,
     val vadActive: Boolean = false,
+    val ttsActive: Boolean = false,
     val nativeLoaded: Boolean = false,
-)
-
-data class RuleSummaryItem(
-    val id: String,
-    val category: String,
-    val name: String,
-    val priority: Int,
-    val enabled: Boolean,
-)
-
-data class ModuleSummaryItem(
-    val path: String,
-    val category: String,
-    val ruleCount: Int,
-    val maxPriority: Int,
-)
-
-data class VoiceTurnResult(
-    val response: String,
-    val language: String,
-    val refused: Boolean,
-    val ruleId: String,
-    val error: String? = null,
-)
-
-data class KnowledgeItem(
-    val id: String,
-    val title: String,
-    val subtitle: String,
-    val detail: String,
-    val badge: String,
-)
-
-data class KnowledgeInspectionResult(
-    val mode: String = "PIPELINE",
-    val items: List<KnowledgeItem> = emptyList(),
-    val pipelineLanguage: String = "",
-    val pipelineScript: String = "",
-    val pipelineIntent: String = "",
-    val pipelineGraphemeCount: Int = 0,
-    val pipelineTokenCount: Int = 0,
-    val pipelineLexMatches: Int = 0,
-    val pipelineMorphMatches: Int = 0,
-    val pipelineSemanticMatches: Int = 0,
-    val pipelineAmbiguous: Boolean = false,
-    val pipelineClarification: String = "",
-    val error: String? = null,
 )
 
 object FridayNativeBridge {
@@ -101,6 +55,7 @@ object FridayNativeBridge {
         if (!libraryLoaded) {
             _snapshot.value = RuntimeSnapshot(
                 state = "ERROR",
+                voiceState = "ERROR",
                 lastErrorCode = "NATIVE_LIB_MISSING",
                 nativeLoaded = false,
             )
@@ -148,9 +103,37 @@ object FridayNativeBridge {
         return code
     }
 
-    fun pushAudioFrame(samples: ShortArray, length: Int, timestampNs: Long, seq: Int, sampleRate: Int): Int {
+    fun pushAudioFrame(
+        samples: ShortArray,
+        length: Int,
+        timestampNs: Long,
+        seq: Int,
+        sampleRate: Int,
+    ): Int {
         if (!libraryLoaded || !initialized) return 6
         return nativePushAudioFrame(samples, length, timestampNs, seq, sampleRate)
+    }
+
+    fun pullTtsAudioChunk(outBuffer: ShortArray, maxSamples: Int = outBuffer.size): Int {
+        if (!libraryLoaded || !initialized) return 0
+        return nativePullTtsAudioChunk(outBuffer, maxSamples)
+    }
+
+    fun notifyAudioFocusChanged(focusChange: Int) {
+        if (!libraryLoaded || !initialized) return
+        nativeNotifyAudioFocusChanged(focusChange)
+    }
+
+    fun notifyAudioDeviceError(reason: String) {
+        if (!libraryLoaded || !initialized) return
+        nativeNotifyAudioDeviceError(reason)
+        refreshSnapshot()
+    }
+
+    fun markAudioDeviceRecovered() {
+        if (!libraryLoaded || !initialized) return
+        nativeMarkAudioDeviceRecovered()
+        refreshSnapshot()
     }
 
     fun cancelSpeech(): Int {
@@ -166,6 +149,7 @@ object FridayNativeBridge {
         val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
         _snapshot.value = RuntimeSnapshot(
             state = obj.optString("state", "DISABLED"),
+            voiceState = obj.optString("voiceState", "IDLE"),
             rulesReady = obj.optBoolean("rulesReady", false),
             integrityVerified = obj.optBoolean("integrityVerified", false),
             totalRules = obj.optInt("totalRules", 0),
@@ -181,149 +165,10 @@ object FridayNativeBridge {
             lastErrorCode = obj.optString("lastErrorCode", "OK"),
             framesProcessed = obj.optLong("framesProcessed", 0L),
             vadActive = obj.optBoolean("vadActive", false),
+            ttsActive = obj.optBoolean("ttsActive", false),
             nativeLoaded = true,
         )
     }
-
-    suspend fun loadRulesByCategory(category: String): List<RuleSummaryItem> = withContext(Dispatchers.IO) {
-        if (!libraryLoaded || !initialized) return@withContext emptyList()
-        val raw = nativeGetRulesSummaryJson(category)
-        refreshSnapshot()
-        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return@withContext emptyList()
-        buildList {
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                add(
-                    RuleSummaryItem(
-                        id = o.optString("id"),
-                        category = o.optString("category"),
-                        name = o.optString("name"),
-                        priority = o.optInt("priority"),
-                        enabled = o.optBoolean("enabled", true),
-                    )
-                )
-            }
-        }
-    }
-
-    suspend fun loadManifestModules(): List<ModuleSummaryItem> = withContext(Dispatchers.IO) {
-        if (!libraryLoaded || !initialized) return@withContext emptyList()
-        val raw = nativeGetRulesSummaryJson("")
-        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return@withContext emptyList()
-        buildList {
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                add(
-                    ModuleSummaryItem(
-                        path = o.optString("path"),
-                        category = o.optString("category"),
-                        ruleCount = o.optInt("ruleCount"),
-                        maxPriority = o.optInt("maxPriority"),
-                    )
-                )
-            }
-        }
-    }
-
-    suspend fun inspectKnowledge(mode: String, query: String): KnowledgeInspectionResult =
-        withContext(Dispatchers.IO) {
-            if (!libraryLoaded || !initialized) {
-                return@withContext KnowledgeInspectionResult(mode = mode, error = "Native core not ready")
-            }
-            val raw = nativeInspectKnowledgeJson(mode, query)
-            refreshSnapshot()
-            val obj = runCatching { JSONObject(raw) }.getOrNull()
-                ?: return@withContext KnowledgeInspectionResult(mode = mode, error = "Malformed response")
-            if (obj.has("error")) {
-                return@withContext KnowledgeInspectionResult(mode = mode, error = obj.optString("error"))
-            }
-            if (mode == "PIPELINE") {
-                return@withContext KnowledgeInspectionResult(
-                    mode = "PIPELINE",
-                    pipelineLanguage = obj.optString("language"),
-                    pipelineScript = obj.optString("script"),
-                    pipelineIntent = obj.optString("intent"),
-                    pipelineGraphemeCount = obj.optInt("graphemeCount"),
-                    pipelineTokenCount = obj.optInt("tokenCount"),
-                    pipelineLexMatches = obj.optInt("lexMatches"),
-                    pipelineMorphMatches = obj.optInt("morphMatches"),
-                    pipelineSemanticMatches = obj.optInt("semanticMatches"),
-                    pipelineAmbiguous = obj.optBoolean("ambiguous", false),
-                    pipelineClarification = obj.optString("clarification"),
-                )
-            }
-            val arr = obj.optJSONArray("items") ?: JSONArray()
-            val list = buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
-                    val item = when (mode) {
-                        "VOCABULARY" -> KnowledgeItem(
-                            id = o.optString("id"),
-                            title = "${o.optString("canonical")} (${o.optString("language")})",
-                            subtitle = "${o.optString("script")} • ${o.optString("pos")} • ${o.optInt("senseCount")} sense(s)",
-                            detail = o.optString("primaryMeaning"),
-                            badge = if (o.optBoolean("verified")) "VERIFIED" else "SYNTHETIC",
-                        )
-                        "GRAMMAR" -> KnowledgeItem(
-                            id = o.optString("id"),
-                            title = o.optString("title"),
-                            subtitle = "${obj.optString("language").uppercase()} • ${o.optString("category")}",
-                            detail = "OK: ${o.optString("positive")}\nErr: ${o.optString("negative")}",
-                            badge = "GRAMMAR",
-                        )
-                        "SEMANTICS" -> KnowledgeItem(
-                            id = o.optString("id"),
-                            title = "${o.optString("source")} <-> ${o.optString("target")}",
-                            subtitle = "${o.optString("relation")} • interchangeable=${o.optBoolean("interchangeable")}",
-                            detail = o.optString("explanation"),
-                            badge = "SEMANTICS",
-                        )
-                        "DIALOGUE" -> KnowledgeItem(
-                            id = "${obj.optString("conversationId")}-T${o.optInt("turn")}",
-                            title = "${o.optString("role").uppercase()}: ${o.optString("text")}",
-                            subtitle = "Intent: ${o.optString("intent")}",
-                            detail = "",
-                            badge = if (o.optBoolean("synthetic")) "SYNTHETIC" else "VERIFIED",
-                        )
-                        else -> KnowledgeItem(
-                            id = o.optString("id"),
-                            title = o.optString("concept"),
-                            subtitle = "${o.optString("kind")} • ${o.optString("en")}",
-                            detail = "HI: ${o.optString("hi")}\nHG: ${o.optString("hinglish")}",
-                            badge = "MULTILINGUAL",
-                        )
-                    }
-                    add(item)
-                }
-            }
-            KnowledgeInspectionResult(mode = mode, items = list)
-        }
-
-    suspend fun evaluateDiagnosticUtterance(utterance: String, confidence: Float = 1.0f): VoiceTurnResult =
-        withContext(Dispatchers.IO) {
-            if (!libraryLoaded || !initialized) {
-                return@withContext VoiceTurnResult(
-                    response = "",
-                    language = "en",
-                    refused = true,
-                    ruleId = "FRD-CORE-011",
-                    error = "Native core not initialized",
-                )
-            }
-            val raw = nativeEvaluateVoiceTurn(utterance, confidence)
-            refreshSnapshot()
-            val obj = runCatching { JSONObject(raw) }.getOrNull()
-                ?: return@withContext VoiceTurnResult("", "en", true, "", "Malformed response")
-            if (obj.has("error")) {
-                return@withContext VoiceTurnResult("", "en", true, "", obj.optString("error"))
-            }
-            VoiceTurnResult(
-                response = obj.optString("response"),
-                language = obj.optString("language", "en"),
-                refused = obj.optBoolean("refused", false),
-                ruleId = obj.optString("ruleId", ""),
-            )
-        }
 
     private fun extractAssetsDir(assets: AssetManager, assetPath: String, destDir: File) {
         val entries = assets.list(assetPath) ?: return
@@ -354,10 +199,11 @@ object FridayNativeBridge {
         sequenceNumber: Int,
         sampleRateHz: Int,
     ): Int
+    private external fun nativePullTtsAudioChunk(outBuffer: ShortArray, maxSamples: Int): Int
+    private external fun nativeNotifyAudioFocusChanged(focusChange: Int)
+    private external fun nativeNotifyAudioDeviceError(reason: String)
+    private external fun nativeMarkAudioDeviceRecovered()
     private external fun nativeCancelSpeech(): Int
     private external fun nativeGetSnapshotJson(): String
-    private external fun nativeGetRulesSummaryJson(categoryFilter: String): String
-    private external fun nativeInspectKnowledgeJson(mode: String, query: String): String
-    private external fun nativeEvaluateVoiceTurn(utterance: String, confidence: Float): String
     private external fun nativeDestroy()
 }

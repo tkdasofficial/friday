@@ -36,7 +36,9 @@ RuntimeCoordinator::RuntimeCoordinator()
       db_manager_(64, 256 * 1024),
       audio_pipeline_(rule_enforcer_),
       memory_engine_(rule_enforcer_),
-      llm_engine_(rule_enforcer_, language_engine_) {}
+      llm_engine_(rule_enforcer_, language_engine_),
+      voice_coordinator_(std::make_unique<voice::VoiceCoordinator>(
+          rule_enforcer_, memory_engine_, llm_engine_, nullptr)) {}
 
 Status RuntimeCoordinator::Initialize(const std::filesystem::path& rules_root,
                                       const std::filesystem::path& db_root) {
@@ -65,6 +67,14 @@ Status RuntimeCoordinator::Initialize(const std::filesystem::path& rules_root,
       last_error_message_ = sync_st.message;
       return sync_st;
     }
+  }
+
+  voice_coordinator_->SetLanguagePipeline(lang_pipeline_.get());
+  if (auto vst = voice_coordinator_->Initialize(); !vst.ok()) {
+    state_ = AssistantState::Error;
+    last_error_code_ = std::string(ToString(vst.code));
+    last_error_message_ = vst.message;
+    return vst;
   }
 
   state_ = AssistantState::Disabled;
@@ -108,6 +118,12 @@ Status RuntimeCoordinator::Start(bool mic_permission_granted, bool fgs_eligible)
   }
 
   audio_pipeline_.ResetSession();
+  if (auto vst = voice_coordinator_->StartSession(); !vst.ok()) {
+    state_ = AssistantState::Error;
+    last_error_code_ = std::string(ToString(vst.code));
+    last_error_message_ = vst.message;
+    return vst;
+  }
   state_ = AssistantState::Listening;
   last_error_code_ = "OK";
   last_error_message_.clear();
@@ -117,6 +133,7 @@ Status RuntimeCoordinator::Start(bool mic_permission_granted, bool fgs_eligible)
 
 Status RuntimeCoordinator::Stop() {
   std::lock_guard lock(mutex_);
+  (void)voice_coordinator_->StopSession();
   audio_pipeline_.ResetSession();
   state_ = AssistantState::Disabled;
   last_error_code_ = "OK";
@@ -127,6 +144,7 @@ Status RuntimeCoordinator::Stop() {
 
 void RuntimeCoordinator::SetPausedRestricted(const std::string& reason) {
   std::lock_guard lock(mutex_);
+  (void)voice_coordinator_->StopSession();
   audio_pipeline_.ResetSession();
   state_ = AssistantState::PausedRestricted;
   last_error_code_ = "SERVICE_RESTRICTED";
@@ -146,8 +164,22 @@ Status RuntimeCoordinator::PushAudioFrame(std::span<const std::int16_t> pcm,
     std::lock_guard lock(mutex_);
     last_error_code_ = std::string(ToString(st.code));
     last_error_message_ = st.message;
+    return st;
   }
-  return st;
+
+  const voice::TimestampedAudioFrame vmeta{
+      .timestamp_ns = meta.timestamp_ns,
+      .sequence_number = meta.sequence_number,
+      .sample_rate_hz = meta.sample_rate_hz,
+      .channels = meta.channels,
+      .sample_count = static_cast<std::uint16_t>(pcm.size()),
+  };
+  return voice_coordinator_->PushCaptureFrame(pcm, vmeta, enabled);
+}
+
+std::ptrdiff_t RuntimeCoordinator::PullPlaybackChunk(std::span<std::int16_t> out_pcm,
+                                                       bool* playback_active_out) noexcept {
+  return voice_coordinator_->PullPlaybackChunk(out_pcm, playback_active_out);
 }
 
 Status RuntimeCoordinator::SetPlaybackReference(std::span<const std::int16_t> ref_pcm,
@@ -160,10 +192,12 @@ Status RuntimeCoordinator::SetPlaybackReference(std::span<const std::int16_t> re
       state_ = AssistantState::Listening;
     }
   }
+  voice_coordinator_->echo_controller().PushPlaybackReference(ref_pcm, tts_active);
   return audio_pipeline_.SetPlaybackReference(ref_pcm, tts_active);
 }
 
 Status RuntimeCoordinator::CancelSpeech() {
+  (void)voice_coordinator_->CancelSpeech(false);
   std::lock_guard lock(mutex_);
   (void)audio_pipeline_.SetPlaybackReference({}, false);
   if (state_ == AssistantState::Speaking) {
@@ -171,6 +205,36 @@ Status RuntimeCoordinator::CancelSpeech() {
   }
   last_rule_checked_ = "FRD-VOIC-011";
   return Status::Ok();
+}
+
+void RuntimeCoordinator::NotifyAudioFocusChanged(int android_focus_change) {
+  // Maps Android AudioManager AUDIOFOCUS_* constants cleanly
+  auto mapped = audio::AudioFocusState::Gain;
+  switch (android_focus_change) {
+    case 1:   // AUDIOFOCUS_GAIN
+      mapped = audio::AudioFocusState::Gain;
+      break;
+    case -1:  // AUDIOFOCUS_LOSS
+      mapped = audio::AudioFocusState::Loss;
+      break;
+    case -2:  // AUDIOFOCUS_LOSS_TRANSIENT
+      mapped = audio::AudioFocusState::LossTransient;
+      break;
+    case -3:  // AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK
+      mapped = audio::AudioFocusState::LossTransientCanDuck;
+      break;
+    default:
+      break;
+  }
+  voice_coordinator_->NotifyAudioFocusChanged(mapped);
+}
+
+void RuntimeCoordinator::ReportAudioDeviceError(const std::string& reason) {
+  voice_coordinator_->ReportAudioDeviceError(reason);
+}
+
+void RuntimeCoordinator::MarkAudioDeviceRecovered() {
+  voice_coordinator_->MarkAudioDeviceRecovered();
 }
 
 Result<language::StructuredLanguageRepresentation> RuntimeCoordinator::AnalyzeUtterance(
@@ -389,8 +453,10 @@ RuntimeSnapshot RuntimeCoordinator::GetSnapshot() const {
   const auto reg_stats = rules_manager_.GetStats();
   const auto db_stats = db_manager_.GetStats();
   const auto audio_stats = audio_pipeline_.GetStatus();
+  const auto v_stats = voice_coordinator_->GetStats();
   return RuntimeSnapshot{
       .state = state_,
+      .voice_state = v_stats.voice_state,
       .rules_ready = reg_stats.initialized && reg_stats.critical_rules_loaded,
       .integrity_verified = reg_stats.integrity_verified,
       .total_rules = reg_stats.total_indexed_rules,
@@ -405,10 +471,12 @@ RuntimeSnapshot RuntimeCoordinator::GetSnapshot() const {
       .db_version = db_stats.db_version,
       .last_error_code = last_error_code_,
       .last_error_message = last_error_message_,
-      .frames_processed = audio_stats.frames_processed,
-      .dropped_frames = audio_stats.dropped_frames,
-      .vad_speech_active = audio_stats.vad_speech_active,
-      .tts_active = audio_stats.tts_active,
+      .frames_processed = std::max(audio_stats.frames_processed, v_stats.capture_frames_pushed),
+      .dropped_frames = audio_stats.dropped_frames + v_stats.capture_frames_dropped,
+      .responses_spoken = v_stats.responses_spoken,
+      .barge_in_count = v_stats.barge_in_count,
+      .vad_speech_active = v_stats.vad_active || audio_stats.vad_speech_active,
+      .tts_active = v_stats.tts_active || audio_stats.tts_active,
       .last_rule_checked = last_rule_checked_,
   };
 }

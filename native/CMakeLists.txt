@@ -10,6 +10,29 @@ add_library(friday_core_lib STATIC
     src/rules/rules_manager.cpp
     src/rules/rule_enforcer.cpp
     src/audio/audio_pipeline.cpp
+    src/audio/audio_ring_buffer.cpp
+    src/audio/echo_controller.cpp
+    src/audio/audio_output_scheduler.cpp
+    src/audio/audio_session_manager.cpp
+    src/voice/voice_state_machine.cpp
+    src/voice/voice_coordinator.cpp
+    src/stt/phoneme_inventory.cpp
+    src/stt/audio_preprocessor.cpp
+    src/stt/voice_activity_detector.cpp
+    src/stt/mfcc_extractor.cpp
+    src/stt/acoustic_model.cpp
+    src/stt/hmm_decoder.cpp
+    src/stt/speech_decoder.cpp
+    src/stt/stt_engine.cpp
+    src/tts/text_normalizer.cpp
+    src/tts/grapheme_to_phoneme.cpp
+    src/tts/phoneme_duration.cpp
+    src/tts/pitch_generator.cpp
+    src/tts/excitation_generator.cpp
+    src/tts/formant_synthesizer.cpp
+    src/tts/prosody_controller.cpp
+    src/tts/pcm_generator.cpp
+    src/tts/tts_engine.cpp
     src/language/language_engine.cpp
     src/language/language_pipeline.cpp
     src/memory/memory_engine.cpp
@@ -68,4 +91,12 @@ else()
         friday_core_lib
     )
     add_test(NAME ConversationalDbTests COMMAND conversational_db_tests ${CMAKE_CURRENT_SOURCE_DIR}/../DATABASE)
+
+    add_executable(voice_engine_tests
+        tests/voice_engine_tests.cpp
+    )
+    target_link_libraries(voice_engine_tests PRIVATE
+        friday_core_lib
+    )
+    add_test(NAME VoiceEngineTests COMMAND voice_engine_tests ${CMAKE_CURRENT_SOURCE_DIR}/..)
 endif()

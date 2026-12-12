@@ -16,11 +16,13 @@
 #include "friday/memory/memory_engine.hpp"
 #include "friday/rules/rule_enforcer.hpp"
 #include "friday/rules/rules_manager.hpp"
+#include "friday/voice/voice_coordinator.hpp"
 
 namespace friday::core {
 
 struct RuntimeSnapshot {
   AssistantState state{AssistantState::Disabled};
+  voice::VoiceState voice_state{voice::VoiceState::Idle};
   bool rules_ready{false};
   bool integrity_verified{false};
   std::uint32_t total_rules{0};
@@ -37,6 +39,8 @@ struct RuntimeSnapshot {
   std::string last_error_message;
   std::uint64_t frames_processed{0};
   std::uint64_t dropped_frames{0};
+  std::uint64_t responses_spoken{0};
+  std::uint64_t barge_in_count{0};
   bool vad_speech_active{false};
   bool tts_active{false};
   std::string last_rule_checked;
@@ -55,8 +59,14 @@ class RuntimeCoordinator {
 
   [[nodiscard]] Status PushAudioFrame(std::span<const std::int16_t> pcm,
                                       const audio::AudioFrameMetadata& meta);
+  [[nodiscard]] std::ptrdiff_t PullPlaybackChunk(std::span<std::int16_t> out_pcm,
+                                                 bool* playback_active_out = nullptr) noexcept;
   [[nodiscard]] Status SetPlaybackReference(std::span<const std::int16_t> ref_pcm, bool tts_active);
   [[nodiscard]] Status CancelSpeech();
+
+  void NotifyAudioFocusChanged(int android_focus_change);
+  void ReportAudioDeviceError(const std::string& reason);
+  void MarkAudioDeviceRecovered();
 
   // Processes a finalized utterance through RulesManager + LanguageUnderstandingPipeline +
   // MemoryEngine + LlmEngine.
@@ -80,6 +90,9 @@ class RuntimeCoordinator {
   [[nodiscard]] language::LanguageUnderstandingPipeline* language_pipeline() noexcept {
     return lang_pipeline_.get();
   }
+  [[nodiscard]] voice::VoiceCoordinator& voice_coordinator() noexcept {
+    return *voice_coordinator_;
+  }
 
  private:
   mutable std::mutex mutex_;
@@ -96,6 +109,7 @@ class RuntimeCoordinator {
   language::LanguageEngine language_engine_;
   memory::MemoryEngine memory_engine_;
   ai_engine::LlmEngine llm_engine_;
+  std::unique_ptr<voice::VoiceCoordinator> voice_coordinator_;
 };
 
 }  // namespace friday::core
