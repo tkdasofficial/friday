@@ -384,6 +384,63 @@ std::vector<std::string> UnicodeProcessor::SegmentSentences(std::string_view utf
   return sentences;
 }
 
+bool UnicodeProcessor::IsValidUtf8(std::string_view utf8_text) noexcept {
+  std::size_t i = 0;
+  while (i < utf8_text.size()) {
+    const auto b0 = static_cast<unsigned char>(utf8_text[i]);
+    if (b0 < 0x80U) {
+      ++i;
+      continue;
+    }
+    if ((b0 & 0xE0U) == 0xC0U) {
+      if (i + 1 >= utf8_text.size()) return false;
+      const auto b1 = static_cast<unsigned char>(utf8_text[i + 1]);
+      if ((b1 & 0xC0U) != 0x80U) return false;
+      const std::uint32_t cp =
+          ((static_cast<std::uint32_t>(b0) & 0x1FU) << 6U) | (b1 & 0x3FU);
+      if (cp < 0x80U) return false;
+      i += 2;
+      continue;
+    }
+    if ((b0 & 0xF0U) == 0xE0U) {
+      if (i + 2 >= utf8_text.size()) return false;
+      const auto b1 = static_cast<unsigned char>(utf8_text[i + 1]);
+      const auto b2 = static_cast<unsigned char>(utf8_text[i + 2]);
+      if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U) return false;
+      const std::uint32_t cp =
+          ((static_cast<std::uint32_t>(b0) & 0x0FU) << 12U) |
+          ((static_cast<std::uint32_t>(b1) & 0x3FU) << 6U) | (b2 & 0x3FU);
+      if (cp < 0x800U || (cp >= 0xD800U && cp <= 0xDFFFU)) return false;
+      i += 3;
+      continue;
+    }
+    if ((b0 & 0xF8U) == 0xF0U) {
+      if (i + 3 >= utf8_text.size()) return false;
+      const auto b1 = static_cast<unsigned char>(utf8_text[i + 1]);
+      const auto b2 = static_cast<unsigned char>(utf8_text[i + 2]);
+      const auto b3 = static_cast<unsigned char>(utf8_text[i + 3]);
+      if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U || (b3 & 0xC0U) != 0x80U) {
+        return false;
+      }
+      const std::uint32_t cp =
+          ((static_cast<std::uint32_t>(b0) & 0x07U) << 18U) |
+          ((static_cast<std::uint32_t>(b1) & 0x3FU) << 12U) |
+          ((static_cast<std::uint32_t>(b2) & 0x3FU) << 6U) | (b3 & 0x3FU);
+      if (cp < 0x10000U || cp > 0x10FFFFU) return false;
+      i += 4;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+bool UnicodeProcessor::HasMalformedUnicode(std::string_view utf8_text) noexcept {
+  if (!IsValidUtf8(utf8_text)) return true;
+  // Detect explicit U+FFFD replacement character bytes (EF BF BD)
+  return utf8_text.find("\xEF\xBF\xBD") != std::string_view::npos;
+}
+
 std::string UnicodeProcessor::ToLowerAscii(std::string_view text) {
   std::string out(text);
   std::transform(out.begin(), out.end(), out.begin(),
@@ -394,17 +451,125 @@ std::string UnicodeProcessor::ToLowerAscii(std::string_view text) {
 std::string UnicodeProcessor::NormalizeHinglishVariant(std::string_view roman_token) {
   const std::string lower = ToLowerAscii(roman_token);
   static const std::unordered_map<std::string, std::string> kVariants = {
-      {"pani", "paani"},       {"paani", "paani"},     {"chaahiye", "chahiye"},
-      {"chahiye", "chahiye"},  {"namastey", "namaste"}, {"nmste", "namaste"},
-      {"kaise", "kaise"},      {"kese", "kaise"},      {"theek", "theek"},
-      {"thik", "theek"},       {"kaha", "kahan"},      {"kahan", "kahan"},
-      {"kyaa", "kya"},         {"nahin", "nahi"},      {"nhi", "nahi"},
+      {"pani", "paani"},         {"paani", "paani"},       {"paanee", "paani"},
+      {"chaahiye", "chahiye"},   {"chahie", "chahiye"},    {"chahiye", "chahiye"},
+      {"namastey", "namaste"},   {"nmste", "namaste"},     {"namaste", "namaste"},
+      {"kaise", "kaise"},        {"kese", "kaise"},        {"kaese", "kaise"},
+      {"theek", "theek"},        {"thik", "theek"},        {"theak", "theek"},
+      {"kaha", "kahan"},         {"kahaan", "kahan"},      {"kahan", "kahan"},
+      {"kyaa", "kya"},           {"kya", "kya"},
+      {"kyu", "kyun"},           {"kyon", "kyun"},         {"kyun", "kyun"},
+      {"kyuki", "kyunki"},       {"kyonki", "kyunki"},     {"kyunki", "kyunki"},
+      {"nahin", "nahi"},         {"nhi", "nahi"},          {"naheen", "nahi"},
+      {"haan", "haan"},          {"han", "haan"},          {"haa", "haan"},
+      {"acha", "achha"},         {"accha", "achha"},       {"achha", "achha"},
+      {"achaa", "achha"},
+      {"zarur", "zaroor"},       {"jarur", "zaroor"},      {"jaroor", "zaroor"},
+      {"zaroor", "zaroor"},
+      {"mjhe", "mujhe"},         {"mujhey", "mujhe"},      {"mujhe", "mujhe"},
+      {"tmhara", "tumhara"},     {"tumhaara", "tumhara"},  {"tumhara", "tumhara"},
+      {"krna", "karna"},         {"karnaa", "karna"},      {"karna", "karna"},
+      {"krunga", "karunga"},     {"karoonga", "karunga"},  {"karunga", "karunga"},
+      {"madat", "madad"},        {"madad", "madad"},
+      {"btao", "batao"},         {"bataao", "batao"},      {"batao", "batao"},
+      {"smjhao", "samjhao"},     {"samjhaao", "samjhao"},  {"samjhao", "samjhao"},
+      {"shukria", "shukriya"},   {"shukriyaa", "shukriya"},
+      {"bahot", "bahut"},        {"bhaut", "bahut"},       {"bohot", "bahut"},
+      {"jyada", "zyada"},        {"jada", "zyada"},        {"zyada", "zyada"},
+      {"thora", "thoda"},        {"thodaa", "thoda"},      {"thoda", "thoda"},
+      {"abhee", "abhi"},         {"abi", "abhi"},          {"abhi", "abhi"},
+      {"pahle", "pehle"},        {"pehle", "pehle"},       {"phle", "pehle"},
+      {"dhost", "dost"},         {"yar", "yaar"},          {"yaar", "yaar"},
+      {"bilkull", "bilkul"},     {"bilkul", "bilkul"},
+      {"sahi", "sahi"},          {"sahee", "sahi"},
+      {"galat", "galat"},        {"ghalat", "galat"},
   };
   auto it = kVariants.find(lower);
   if (it != kVariants.end()) {
     return it->second;
   }
   return lower;
+}
+
+std::string UnicodeProcessor::NormalizePronunciationKey(std::string_view text) {
+  std::string clean;
+  clean.reserve(text.size());
+  for (unsigned char ch : text) {
+    if (ch == '/' || ch == '\'' || ch == '-' || ch == ' ' || ch == '.') continue;
+    if (ch < 128U) {
+      clean.push_back(static_cast<char>(std::tolower(ch)));
+    }
+  }
+  if (clean.empty()) return "";
+
+  std::string folded;
+  folded.reserve(clean.size());
+  for (std::size_t i = 0; i < clean.size(); ++i) {
+    const char c = clean[i];
+    const char next = (i + 1 < clean.size()) ? clean[i + 1] : '\0';
+    // Collapse common aspirated/digraph & long vowel orthography variants
+    if (c == 'p' && next == 'h') {
+      folded.push_back('f');
+      ++i;
+      continue;
+    }
+    if (c == 's' && next == 'h') {
+      folded.push_back('s');
+      ++i;
+      continue;
+    }
+    if (c == 't' && next == 'h') {
+      folded.push_back('t');
+      ++i;
+      continue;
+    }
+    if (c == 'd' && next == 'h') {
+      folded.push_back('d');
+      ++i;
+      continue;
+    }
+    if (c == 'k' && next == 'h') {
+      folded.push_back('k');
+      ++i;
+      continue;
+    }
+    if (c == 'g' && next == 'h') {
+      folded.push_back('g');
+      ++i;
+      continue;
+    }
+    if (c == 'b' && next == 'h') {
+      folded.push_back('b');
+      ++i;
+      continue;
+    }
+    if (c == 'c' && next == 'h') {
+      folded.push_back('c');
+      ++i;
+      continue;
+    }
+    if (c == 'e' && next == 'e') {
+      if (folded.empty() || folded.back() != 'i') folded.push_back('i');
+      ++i;
+      continue;
+    }
+    if (c == 'o' && next == 'o') {
+      if (folded.empty() || folded.back() != 'u') folded.push_back('u');
+      ++i;
+      continue;
+    }
+    char norm_c = c;
+    if (norm_c == 'q') norm_c = 'k';
+    else if (norm_c == 'w') norm_c = 'v';
+    else if (norm_c == 'z') norm_c = 'j';
+    else if (norm_c == 'y') norm_c = 'i';
+    // Deduplicate adjacent identical consonants/vowels
+    if (!folded.empty() && folded.back() == norm_c) {
+      continue;
+    }
+    folded.push_back(norm_c);
+  }
+  return folded;
 }
 
 ScriptType UnicodeProcessor::DetectDominantScript(std::string_view utf8_text) noexcept {

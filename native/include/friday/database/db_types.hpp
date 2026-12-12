@@ -29,6 +29,7 @@ enum class DbBlockType : std::uint16_t {
   FrequencyEntry = 0x1203,
   SpellingVariantEntry = 0x1204,
   AbbreviationEntry = 0x1205,
+  VocabLookupEntry = 0x1206,
 
   // MORPHOLOGY
   MorphemeEntry = 0x1301,
@@ -101,36 +102,66 @@ struct CharacterRecord {
 
 struct LexicalSense {
   std::string sense_id;
-  std::string definition;
+  std::string pos;
+  std::string definition;           // Primary sense meaning (backward-compatible)
+  std::string short_definition;
+  std::string detailed_definition;
   std::string context_domain;
+  std::string context_meaning;
   std::string example;
+  std::string example_translation;
   std::vector<std::string> synonyms;
   std::vector<std::string> antonyms;
+  std::vector<std::string> collocations;
 };
 
 struct LexicalRecord {
   std::string word_id;
-  std::string canonical;
-  std::string normalized;
-  std::string language;       // en | hi | hinglish | borrowed
-  std::string script;         // Latin | Devanagari | Mixed
-  std::string transliteration;
-  std::string ipa;
-  std::string pos;
+  std::string original_word;        // Original authored word representation
+  std::string canonical;            // Canonical form (matches original_word when present)
+  std::string normalized;           // Normalized lookup representation
+  std::string language;             // en | hi | hinglish
+  std::string script;               // Latin | Devanagari | Mixed
+  std::string native_script;        // Devanagari for HI/Romanized HI; Latin for EN
+  std::string romanized;            // Romanized form for HI/Hinglish
+  std::string transliteration;      // Backward-compatible alias synced with romanized
+  std::string pronunciation;        // Readable pronunciation representation where verified
+  std::string ipa;                  // Optional verified IPA transcription
+  std::string syllables;            // Syllable breakdown where applicable
+  std::string pos;                  // Part(s) of speech (pipe-separated if multiple)
+  std::string primary_meaning;      // Primary meaning summary
+  std::vector<std::string> additional_meanings;
+  std::string short_definition;
+  std::string detailed_definition;
   std::vector<LexicalSense> senses;
   std::string root_word;
   std::string prefixes;
   std::string suffixes;
   std::vector<std::string> inflected_forms;
   std::vector<std::string> derived_forms;
+  std::vector<std::string> alternate_forms;   // Alternate spellings / Romanized variants
+  std::vector<std::string> collocations;      // Common word collocations
   std::uint32_t frequency_rank{0};
-  std::string register_type;  // formal | informal | neutral | slang
+  std::string frequency_class;      // very_common | common | uncommon | rare
+  std::string register_type;        // formal | informal | neutral | polite | slang
   std::string domain;
+  std::string dialect_region;       // Regional/dialect tag where verified
+  bool is_slang{false};
+  std::string slang_category;
   std::vector<std::string> related_word_ids;
   std::string source_id;
+  std::string verification_status{"verified"};  // verified | curated | synthetic_verified | unverified
+  std::uint16_t schema_version{2};
   float confidence{1.0F};
   bool verified{true};
   bool is_synthetic{false};
+};
+
+struct VocabLookupEntry {
+  std::string lookup_key;
+  std::string match_kind;           // canonical | normalized | romanized | variant | inflection | pronunciation
+  std::string language;             // en | hi | hinglish
+  std::vector<std::string> word_ids;
 };
 
 struct MorphologyRecord {

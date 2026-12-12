@@ -1,6 +1,10 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "friday/core/status.hpp"
@@ -22,6 +26,13 @@ class AlphabetManager {
   database::DatabaseManager& db_;
 };
 
+struct VocabularyLanguageCounts {
+  std::uint32_t total{0};
+  std::uint32_t english{0};
+  std::uint32_t hindi{0};
+  std::uint32_t hinglish{0};
+};
+
 class VocabularyManager {
  public:
   explicit VocabularyManager(database::DatabaseManager& db) noexcept : db_(db) {}
@@ -29,11 +40,30 @@ class VocabularyManager {
   [[nodiscard]] core::Result<database::LexicalRecord> LookupByWordId(const std::string& word_id);
   [[nodiscard]] core::Result<std::vector<database::LexicalRecord>> LookupWord(
       const std::string& surface_or_canonical, const std::string& language_hint = "");
+  [[nodiscard]] core::Result<std::vector<database::LexicalRecord>> LookupByPronunciation(
+      const std::string& pronunciation_query, const std::string& language_hint = "");
+  [[nodiscard]] core::Result<std::vector<database::LexicalRecord>> SearchPrefix(
+      const std::string& prefix,
+      const std::string& language_hint = "",
+      std::size_t max_results = 25);
+  [[nodiscard]] core::Result<std::vector<database::LexicalRecord>> LookupByDomain(
+      const std::string& domain,
+      const std::string& language_hint = "",
+      std::size_t max_results = 50);
   [[nodiscard]] core::Result<std::vector<database::LexicalRecord>> GetByLanguage(
-      const std::string& language);
+      const std::string& language, std::size_t max_results = 0);
+  [[nodiscard]] VocabularyLanguageCounts GetLanguageCounts() const;
+  void InvalidateLookupCache() noexcept;
 
  private:
+  void EnsureLookupIndexLoaded();
+
   database::DatabaseManager& db_;
+  mutable std::mutex lookup_mutex_;
+  bool lookup_loaded_{false};
+  bool has_lookup_index_file_{false};
+  std::unordered_map<std::string, std::vector<std::string>> lookup_map_;
+  std::unordered_map<std::string, std::vector<std::string>> pron_map_;
 };
 
 }  // namespace friday::vocabulary

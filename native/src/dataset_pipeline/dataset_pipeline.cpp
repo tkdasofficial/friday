@@ -110,6 +110,162 @@ core::Status ComputeIntegrityAndWrite(
   return core::Status::Ok();
 }
 
+void AppendVocabularyFileQueue(const std::vector<database::LexicalRecord>& vocab,
+                               std::vector<WrittenFileMeta>& file_queue) {
+  auto add_vocab_file = [&](const std::string& rel, auto pred, bool primary_idx) {
+    WrittenFileMeta m{rel, "VOCABULARY", DbFileType::DbVocabulary, {}, {}};
+    for (const auto& v : vocab) {
+      if (pred(v)) {
+        auto enc = HbinDatabaseCodec::EncodeLexical(v);
+        if (enc.ok()) {
+          m.blocks.push_back(std::move(enc.value));
+          m.idx_specs.push_back({v.word_id, "VOCABULARY", v.canonical, v.language,
+                                 static_cast<std::uint16_t>(DbBlockType::LexicalEntry),
+                                 primary_idx});
+        }
+      }
+    }
+    if (!m.blocks.empty()) file_queue.push_back(std::move(m));
+  };
+  add_vocab_file("VOCABULARY/english_words.hbin",
+                 [](const auto& v) { return v.language == "en"; }, true);
+  add_vocab_file("VOCABULARY/hindi_words.hbin",
+                 [](const auto& v) { return v.language == "hi"; }, true);
+  add_vocab_file("VOCABULARY/hinglish_words.hbin",
+                 [](const auto& v) { return v.language == "hinglish"; }, true);
+  add_vocab_file("VOCABULARY/common_words.hbin",
+                 [](const auto& v) {
+                   return (v.frequency_rank > 0 && v.frequency_rank <= 250) ||
+                          v.frequency_class == "very_common";
+                 },
+                 false);
+  add_vocab_file("VOCABULARY/technical_words.hbin",
+                 [](const auto& v) { return v.domain == "technical" || v.domain == "technology"; },
+                 false);
+  add_vocab_file("VOCABULARY/conversational_words.hbin",
+                 [](const auto& v) { return v.domain == "conversational" || v.domain == "dialogue"; },
+                 false);
+  add_vocab_file("VOCABULARY/word_forms.hbin",
+                 [](const auto& v) { return !v.inflected_forms.empty() || !v.derived_forms.empty(); },
+                 false);
+  add_vocab_file("VOCABULARY/word_frequency.hbin",
+                 [](const auto& v) { return v.frequency_rank > 0 || !v.frequency_class.empty(); },
+                 false);
+  add_vocab_file("VOCABULARY/spelling_variants.hbin",
+                 [](const auto& v) {
+                   return v.language == "hinglish" || !v.romanized.empty() ||
+                          !v.transliteration.empty() || !v.alternate_forms.empty();
+                 },
+                 false);
+  add_vocab_file("VOCABULARY/abbreviations.hbin",
+                 [](const auto& v) {
+                   return v.domain == "abbreviation" || v.pos == "abbreviation";
+                 },
+                 false);
+  add_vocab_file("VOCABULARY/slang_expressions.hbin",
+                 [](const auto& v) {
+                   return v.is_slang || v.domain == "slang" || v.register_type == "slang" ||
+                          v.register_type == "informal";
+                 },
+                 false);
+  add_vocab_file("VOCABULARY/borrowed_words.hbin",
+                 [](const auto& v) {
+                   return v.domain == "borrowed" || v.canonical == "phone" || v.canonical == "फ़ोन";
+                 },
+                 false);
+}
+
+core::Result<WrittenFileMeta> BuildVocabLookupIndexMeta(
+    const std::vector<database::LexicalRecord>& vocab, std::uint32_t& out_key_count) {
+  struct Bucket {
+    std::string lookup_key;
+    std::string match_kind;
+    std::string language;
+    std::vector<std::string> word_ids;
+  };
+  std::unordered_map<std::string, Bucket> buckets;
+  buckets.reserve(vocab.size() * 6U);
+
+  auto add_key = [&](const std::string& raw_key, const std::string& kind,
+                     const std::string& lang, const std::string& word_id) {
+    if (raw_key.empty() || word_id.empty()) return;
+    const std::string lowered = tokenizer::UnicodeProcessor::ToLowerAscii(
+        tokenizer::UnicodeProcessor::Normalize(raw_key).normalized_text);
+    if (lowered.empty()) return;
+    const std::string bkey = kind + "\x1F" + lowered;
+    auto& b = buckets[bkey];
+    if (b.lookup_key.empty()) {
+      b.lookup_key = lowered;
+      b.match_kind = kind;
+      b.language = lang;
+    }
+    if (std::find(b.word_ids.begin(), b.word_ids.end(), word_id) == b.word_ids.end()) {
+      b.word_ids.push_back(word_id);
+    }
+  };
+
+  for (const auto& v : vocab) {
+    add_key(v.canonical, "canonical", v.language, v.word_id);
+    add_key(v.normalized, "normalized", v.language, v.word_id);
+    add_key(v.native_script, "native_script", v.language, v.word_id);
+    add_key(v.romanized, "romanized", v.language, v.word_id);
+    add_key(v.transliteration, "romanized", v.language, v.word_id);
+    if (v.language == "hinglish" || !v.romanized.empty()) {
+      const auto norm_hg = tokenizer::UnicodeProcessor::NormalizeHinglishVariant(
+          !v.romanized.empty() ? v.romanized : v.canonical);
+      add_key(norm_hg, "variant", v.language, v.word_id);
+    }
+    for (const auto& alt : v.alternate_forms) {
+      add_key(alt, "variant", v.language, v.word_id);
+      add_key(tokenizer::UnicodeProcessor::NormalizeHinglishVariant(alt), "variant", v.language,
+              v.word_id);
+    }
+    for (const auto& inf : v.inflected_forms) {
+      add_key(inf, "inflection", v.language, v.word_id);
+    }
+    for (const auto& drv : v.derived_forms) {
+      add_key(drv, "inflection", v.language, v.word_id);
+    }
+    if (!v.pronunciation.empty()) {
+      add_key(tokenizer::UnicodeProcessor::NormalizePronunciationKey(v.pronunciation),
+              "pronunciation", v.language, v.word_id);
+    }
+    if (!v.ipa.empty()) {
+      add_key(tokenizer::UnicodeProcessor::NormalizePronunciationKey(v.ipa), "pronunciation",
+              v.language, v.word_id);
+    }
+    if (!v.romanized.empty()) {
+      add_key(tokenizer::UnicodeProcessor::NormalizePronunciationKey(v.romanized),
+              "pronunciation", v.language, v.word_id);
+    } else if (v.language == "en" || v.language == "hinglish") {
+      add_key(tokenizer::UnicodeProcessor::NormalizePronunciationKey(v.canonical),
+              "pronunciation", v.language, v.word_id);
+    }
+  }
+
+  WrittenFileMeta meta{"INDEX/vocabulary_lookup_index.hbin", "INDEX", DbFileType::DbIndex, {}, {}};
+  std::vector<std::string> keys;
+  keys.reserve(buckets.size());
+  for (const auto& [k, _] : buckets) keys.push_back(k);
+  std::sort(keys.begin(), keys.end());
+
+  for (const auto& k : keys) {
+    const auto& b = buckets[k];
+    database::VocabLookupEntry entry{};
+    entry.lookup_key = b.lookup_key;
+    entry.match_kind = b.match_kind;
+    entry.language = b.language;
+    entry.word_ids = b.word_ids;
+    auto enc = HbinDatabaseCodec::EncodeVocabLookupEntry(entry);
+    if (!enc.ok()) {
+      return core::Result<WrittenFileMeta>::Error(enc.status.code, enc.status.message);
+    }
+    meta.blocks.push_back(std::move(enc.value));
+  }
+  out_key_count = static_cast<std::uint32_t>(meta.blocks.size());
+  return core::Result<WrittenFileMeta>::Ok(std::move(meta));
+}
+
 }  // namespace
 
 core::Result<PipelineReport> DatasetPipeline::RunFullPipeline(
@@ -130,7 +286,13 @@ core::Result<PipelineReport> DatasetPipeline::RunFullPipeline(
       bundle.multilingual.size() + bundle.pragmatics.size() + bundle.response_knowledge.size() +
       bundle.corpus_samples.size());
 
-  // Stage 2: Source & Provenance Validation
+  // Stage 2: Comprehensive Vocabulary Validation & Deduplication + Provenance Verification
+  const auto vocab_report =
+      DatasetValidator::ValidateAndCleanVocabulary(bundle.vocabulary, bundle.provenance);
+  report.rejected_records += vocab_report.rejected;
+  report.duplicates_removed += vocab_report.duplicates_removed;
+  report.rejected_vocab_details = vocab_report.rejected_records;
+
   if (auto st = DatasetValidator::ValidateProvenance(bundle); !st.ok()) {
     return core::Result<PipelineReport>::Error(st.code, st.message);
   }
@@ -143,13 +305,20 @@ core::Result<PipelineReport> DatasetPipeline::RunFullPipeline(
   const auto cleaned_corpus_snapshot = bundle.corpus_samples;
 
   // Stage 5: Deduplication
-  report.duplicates_removed = DatasetValidator::DeduplicateCorpusAndVocab(bundle);
+  report.duplicates_removed += DatasetValidator::DeduplicateCorpusAndVocab(bundle);
   report.cleaned_records = static_cast<std::uint32_t>(
       bundle.characters.size() + bundle.vocabulary.size() + bundle.morphology.size() +
       bundle.grammar.size() + bundle.sentence_patterns.size() + bundle.semantics.size() +
       bundle.intents.size() + bundle.dialogue_turns.size() + bundle.context_rules.size() +
       bundle.multilingual.size() + bundle.pragmatics.size() + bundle.response_knowledge.size() +
       bundle.corpus_samples.size());
+
+  for (const auto& v : bundle.vocabulary) {
+    if (v.language == "en") ++report.vocab_english;
+    else if (v.language == "hi") ++report.vocab_hindi;
+    else if (v.language == "hinglish") ++report.vocab_hinglish;
+    report.vocab_senses += static_cast<std::uint32_t>(v.senses.size());
+  }
 
   // Stage 6 & 7: Language Identification & Annotation check
   for (auto& s : bundle.corpus_samples) {
@@ -296,48 +465,7 @@ core::Result<PipelineReport> DatasetPipeline::RunFullPipeline(
   }
 
   // --- VOCABULARY/ ---
-  {
-    auto add_vocab_file = [&](const std::string& rel, auto pred, bool primary_idx) {
-      WrittenFileMeta m{rel, "VOCABULARY", DbFileType::DbVocabulary, {}, {}};
-      for (const auto& v : bundle.vocabulary) {
-        if (pred(v)) {
-          auto enc = HbinDatabaseCodec::EncodeLexical(v);
-          if (enc.ok()) {
-            m.blocks.push_back(std::move(enc.value));
-            m.idx_specs.push_back({v.word_id, "VOCABULARY", v.canonical, v.language,
-                                   static_cast<std::uint16_t>(DbBlockType::LexicalEntry),
-                                   primary_idx});
-          }
-        }
-      }
-      if (!m.blocks.empty()) file_queue.push_back(std::move(m));
-    };
-    add_vocab_file("VOCABULARY/english_words.hbin",
-                   [](const auto& v) { return v.language == "en"; }, true);
-    add_vocab_file("VOCABULARY/hindi_words.hbin",
-                   [](const auto& v) { return v.language == "hi"; }, true);
-    add_vocab_file("VOCABULARY/hinglish_words.hbin",
-                   [](const auto& v) { return v.language == "hinglish"; }, true);
-    add_vocab_file("VOCABULARY/common_words.hbin",
-                   [](const auto& v) { return v.frequency_rank <= 250; }, false);
-    add_vocab_file("VOCABULARY/technical_words.hbin",
-                   [](const auto& v) { return v.domain == "technical" || v.domain == "technology"; }, false);
-    add_vocab_file("VOCABULARY/conversational_words.hbin",
-                   [](const auto& v) { return v.domain == "conversational" || v.domain == "dialogue"; }, false);
-    add_vocab_file("VOCABULARY/word_forms.hbin",
-                   [](const auto& v) { return !v.inflected_forms.empty() || !v.derived_forms.empty(); }, false);
-    add_vocab_file("VOCABULARY/word_frequency.hbin",
-                   [](const auto& v) { return v.frequency_rank > 0; }, false);
-    add_vocab_file("VOCABULARY/spelling_variants.hbin",
-                   [](const auto& v) { return v.language == "hinglish" || !v.transliteration.empty(); }, false);
-    add_vocab_file("VOCABULARY/abbreviations.hbin",
-                   [](const auto& v) { return v.domain == "abbreviation" || v.canonical == "info"; }, false);
-    add_vocab_file("VOCABULARY/slang_expressions.hbin",
-                   [](const auto& v) { return v.domain == "slang" || v.register_type == "informal"; }, false);
-    add_vocab_file("VOCABULARY/borrowed_words.hbin",
-                   [](const auto& v) { return v.domain == "borrowed" || v.canonical == "phone" || v.canonical == "फ़ोन"; },
-                   false);
-  }
+  AppendVocabularyFileQueue(bundle.vocabulary, file_queue);
 
   // --- MORPHOLOGY/ ---
   {
@@ -778,6 +906,17 @@ core::Result<PipelineReport> DatasetPipeline::RunFullPipeline(
     if (auto st = write_index_file("INDEX/dialogue_index.hbin", [](const auto& e) { return e.domain == "DIALOGUE"; }); !st.ok()) return core::Result<PipelineReport>::Error(st.code, st.message);
     if (auto st = write_index_file("INDEX/language_index.hbin", [](const auto& e) { return e.domain == "MULTILINGUAL"; }); !st.ok()) return core::Result<PipelineReport>::Error(st.code, st.message);
     if (auto st = write_index_file("INDEX/concept_index.hbin", [](const auto& e) { return e.domain == "SEMANTICS" || e.domain == "MULTILINGUAL"; }); !st.ok()) return core::Result<PipelineReport>::Error(st.code, st.message);
+
+    auto lookup_meta = BuildVocabLookupIndexMeta(bundle.vocabulary, report.vocab_lookup_keys);
+    if (!lookup_meta.ok()) {
+      return core::Result<PipelineReport>::Error(lookup_meta.status.code,
+                                                 lookup_meta.status.message);
+    }
+    if (auto st = ComputeIntegrityAndWrite(output_conversational_root, lookup_meta.value, manifests,
+                                           integrities, all_indices, report.hbin_files_written);
+        !st.ok()) {
+      return core::Result<PipelineReport>::Error(st.code, st.message);
+    }
   }
 
   // --- Write SYSTEM/*.hbin & remaining CORE/*.hbin ---
@@ -872,6 +1011,314 @@ core::Result<PipelineReport> DatasetPipeline::RunFullPipeline(
   }
 
   return core::Result<PipelineReport>::Ok(report);
+}
+
+core::Result<VocabValidationReport> DatasetPipeline::IncrementalImportVocabulary(
+    const std::filesystem::path& source_root,
+    const std::filesystem::path& conversational_root,
+    const std::vector<database::LexicalRecord>& new_records,
+    const std::string& tx_id) {
+  if (!std::filesystem::exists(conversational_root / "CORE" / "database_integrity.hbin")) {
+    return core::Result<VocabValidationReport>::Error(
+        core::ErrorCode::NotFound, "Existing conversational database not initialized");
+  }
+
+  // Load provenance records from TRAINING_DATA/DATASET_PROVENANCE.hbin and/or source_root
+  std::vector<database::ProvenanceRecord> provenance;
+  {
+    auto prov_blks = database::HbinDatabaseReader::ReadAllBlocks(
+        conversational_root / "TRAINING_DATA" / "DATASET_PROVENANCE.hbin");
+    if (prov_blks.ok()) {
+      for (const auto& b : prov_blks.value) {
+        auto dec = HbinDatabaseCodec::DecodeProvenance(b);
+        if (dec.ok()) provenance.push_back(std::move(dec.value));
+      }
+    }
+    if (provenance.empty() && !source_root.empty()) {
+      auto src_imp = DatasetImporter::ImportSourceDirectory(source_root);
+      if (src_imp.ok()) provenance = std::move(src_imp.value.provenance);
+    }
+  }
+
+  // Create transaction WAL + snapshot backup BEFORE any mutations
+  database::TransactionManager tx(conversational_root / "TRANSACTIONS" / "database.wal");
+  if (auto st = tx.Begin(tx_id, "VOCABULARY"); !st.ok()) {
+    return core::Result<VocabValidationReport>::Error(st.code, st.message);
+  }
+
+  const auto backup_dir = conversational_root / "BACKUP" / ("snapshot_" + tx_id);
+  std::error_code ec;
+  std::filesystem::remove_all(backup_dir, ec);
+  std::filesystem::create_directories(backup_dir, ec);
+  for (const char* sub : {"VOCABULARY", "INDEX", "CORE", "SYSTEM"}) {
+    if (std::filesystem::exists(conversational_root / sub, ec)) {
+      std::filesystem::copy(conversational_root / sub, backup_dir / sub,
+                            std::filesystem::copy_options::recursive |
+                                std::filesystem::copy_options::overwrite_existing,
+                            ec);
+      if (ec) {
+        (void)tx.Rollback(tx_id);
+        return core::Result<VocabValidationReport>::Error(
+            core::ErrorCode::IoError, "Failed to create vocabulary backup snapshot");
+      }
+    }
+  }
+
+  auto restore_backup = [&]() {
+    std::error_code rec_ec;
+    for (const char* sub : {"VOCABULARY", "INDEX", "CORE", "SYSTEM"}) {
+      if (std::filesystem::exists(backup_dir / sub, rec_ec)) {
+        std::filesystem::remove_all(conversational_root / sub, rec_ec);
+        std::filesystem::copy(backup_dir / sub, conversational_root / sub,
+                              std::filesystem::copy_options::recursive |
+                                  std::filesystem::copy_options::overwrite_existing,
+                              rec_ec);
+      }
+    }
+    (void)tx.Rollback(tx_id);
+  };
+
+  // Validate new records independently first so validation report reflects the batch accurately
+  auto batch = new_records;
+  auto batch_report = DatasetValidator::ValidateAndCleanVocabulary(batch, provenance);
+  if (batch.empty()) {
+    restore_backup();
+    return core::Result<VocabValidationReport>::Error(
+        core::ErrorCode::InvalidArgument,
+        "Incremental vocabulary batch rejected: zero valid records");
+  }
+
+  // Load existing vocabulary from primary language files
+  std::vector<database::LexicalRecord> combined;
+  for (const char* lang_file :
+       {"english_words.hbin", "hindi_words.hbin", "hinglish_words.hbin"}) {
+    const auto fpath = conversational_root / "VOCABULARY" / lang_file;
+    if (!std::filesystem::exists(fpath, ec)) continue;
+    auto blocks = database::HbinDatabaseReader::ReadAllBlocks(fpath, 32U * 1024U * 1024U);
+    if (!blocks.ok()) {
+      restore_backup();
+      return core::Result<VocabValidationReport>::Error(blocks.status.code,
+                                                        blocks.status.message);
+    }
+    for (const auto& blk : blocks.value) {
+      auto dec = HbinDatabaseCodec::DecodeLexical(blk);
+      if (!dec.ok()) {
+        restore_backup();
+        return core::Result<VocabValidationReport>::Error(dec.status.code, dec.status.message);
+      }
+      combined.push_back(std::move(dec.value));
+    }
+  }
+
+  const std::size_t existing_count = combined.size();
+  for (auto& rec : batch) {
+    combined.push_back(std::move(rec));
+  }
+  auto merged_report = DatasetValidator::ValidateAndCleanVocabulary(combined, provenance);
+  batch_report.duplicates_removed += merged_report.duplicates_removed;
+
+  // Load non-vocabulary existing indices, manifests, and integrities to preserve untouched domains
+  std::vector<DbIndexEntry> preserved_indices;
+  {
+    auto idx_blks = database::HbinDatabaseReader::ReadAllBlocks(
+        conversational_root / "INDEX" / "global_word_index.hbin", 32U * 1024U * 1024U);
+    if (!idx_blks.ok()) {
+      restore_backup();
+      return core::Result<VocabValidationReport>::Error(idx_blks.status.code,
+                                                        idx_blks.status.message);
+    }
+    for (const auto& blk : idx_blks.value) {
+      auto dec = HbinDatabaseCodec::DecodeIndexEntry(blk);
+      if (dec.ok() && dec.value.domain != "VOCABULARY") {
+        preserved_indices.push_back(std::move(dec.value));
+      }
+    }
+  }
+
+  auto is_rebuilt_rel = [](const std::string& rel) {
+    return rel.rfind("VOCABULARY/", 0) == 0 ||
+           rel == "INDEX/global_word_index.hbin" ||
+           rel == "INDEX/vocabulary_index.hbin" ||
+           rel == "INDEX/vocabulary_lookup_index.hbin" ||
+           rel == "SYSTEM/schema_version.hbin" ||
+           rel == "SYSTEM/migration_registry.hbin" ||
+           rel == "SYSTEM/database_health.hbin" ||
+           rel == "SYSTEM/integrity_registry.hbin" ||
+           rel == "CORE/database_version.hbin" ||
+           rel == "CORE/database_schema.hbin" ||
+           rel == "CORE/database_manifest.hbin" ||
+           rel == "CORE/database_integrity.hbin";
+  };
+
+  std::vector<DbManifestEntry> manifests;
+  {
+    auto man_blks = database::HbinDatabaseReader::ReadAllBlocks(
+        conversational_root / "CORE" / "database_manifest.hbin");
+    if (man_blks.ok()) {
+      for (const auto& blk : man_blks.value) {
+        auto dec = HbinDatabaseCodec::DecodeManifestEntry(blk);
+        if (dec.ok() && !is_rebuilt_rel(dec.value.relative_path)) {
+          manifests.push_back(std::move(dec.value));
+        }
+      }
+    }
+  }
+
+  std::vector<DbIntegrityEntry> integrities;
+  {
+    auto int_blks = database::HbinDatabaseReader::ReadAllBlocks(
+        conversational_root / "CORE" / "database_integrity.hbin");
+    if (!int_blks.ok()) {
+      restore_backup();
+      return core::Result<VocabValidationReport>::Error(int_blks.status.code,
+                                                        int_blks.status.message);
+    }
+    for (const auto& blk : int_blks.value) {
+      auto dec = HbinDatabaseCodec::DecodeIntegrityEntry(blk);
+      if (dec.ok() && !is_rebuilt_rel(dec.value.relative_path)) {
+        integrities.push_back(std::move(dec.value));
+      }
+    }
+  }
+
+  // Clear old VOCABULARY/*.hbin before regenerating cleanly
+  for (const auto& entry : std::filesystem::directory_iterator(conversational_root / "VOCABULARY", ec)) {
+    if (entry.path().extension() == ".hbin") {
+      std::filesystem::remove(entry.path(), ec);
+    }
+  }
+
+  std::vector<WrittenFileMeta> vocab_queue;
+  AppendVocabularyFileQueue(combined, vocab_queue);
+
+  std::vector<DbIndexEntry> all_indices = std::move(preserved_indices);
+  std::uint32_t files_written_tmp = 0;
+  for (const auto& wf : vocab_queue) {
+    if (auto st = ComputeIntegrityAndWrite(conversational_root, wf, manifests, integrities,
+                                           all_indices, files_written_tmp);
+        !st.ok()) {
+      restore_backup();
+      return core::Result<VocabValidationReport>::Error(st.code, st.message);
+    }
+  }
+
+  // Rewrite global_word_index.hbin, vocabulary_index.hbin, vocabulary_lookup_index.hbin
+  auto write_idx_file = [&](const std::string& rel, auto pred) -> core::Status {
+    WrittenFileMeta im{rel, "INDEX", DbFileType::DbIndex, {}, {}};
+    for (const auto& ie : all_indices) {
+      if (pred(ie)) {
+        auto enc = HbinDatabaseCodec::EncodeIndexEntry(ie);
+        if (enc.ok()) im.blocks.push_back(std::move(enc.value));
+      }
+    }
+    return ComputeIntegrityAndWrite(conversational_root, im, manifests, integrities,
+                                    all_indices, files_written_tmp);
+  };
+  if (auto st = write_idx_file("INDEX/global_word_index.hbin", [](const auto&) { return true; });
+      !st.ok()) {
+    restore_backup();
+    return core::Result<VocabValidationReport>::Error(st.code, st.message);
+  }
+  if (auto st = write_idx_file("INDEX/vocabulary_index.hbin",
+                               [](const auto& e) { return e.domain == "VOCABULARY"; });
+      !st.ok()) {
+    restore_backup();
+    return core::Result<VocabValidationReport>::Error(st.code, st.message);
+  }
+  std::uint32_t lookup_keys = 0;
+  auto lookup_meta = BuildVocabLookupIndexMeta(combined, lookup_keys);
+  if (!lookup_meta.ok() ||
+      !ComputeIntegrityAndWrite(conversational_root, lookup_meta.value, manifests, integrities,
+                                all_indices, files_written_tmp)
+           .ok()) {
+    restore_backup();
+    return core::Result<VocabValidationReport>::Error(core::ErrorCode::IoError,
+                                                      "Failed writing vocabulary_lookup_index.hbin");
+  }
+
+  database::DbVersionInfo vinfo{};
+  vinfo.db_id = "FRIDAY-CONVERSATIONAL-DB";
+  vinfo.db_version = "1.0.0";
+  vinfo.db_version_packed = (1U << 16U);
+  vinfo.hbin_schema_major = hbin::kSchemaMajor;
+  vinfo.hbin_schema_minor = hbin::kSchemaMinor;
+  vinfo.total_files = static_cast<std::uint32_t>(integrities.size() + 1U);
+  vinfo.total_records = static_cast<std::uint32_t>(all_indices.size());
+  vinfo.created_date = "2026-12-12";
+  auto vb = HbinDatabaseCodec::EncodeVersionInfo(vinfo);
+
+  for (const auto& [rel, dom, ft] : std::vector<std::tuple<std::string, std::string, DbFileType>>{
+           {"SYSTEM/schema_version.hbin", "SYSTEM", DbFileType::DbSystem},
+           {"SYSTEM/migration_registry.hbin", "SYSTEM", DbFileType::DbSystem},
+           {"SYSTEM/database_health.hbin", "SYSTEM", DbFileType::DbSystem},
+           {"CORE/database_version.hbin", "CORE", DbFileType::DbCore}}) {
+    WrittenFileMeta wm{rel, dom, ft, {}, {}};
+    if (vb.ok()) wm.blocks.push_back(vb.value);
+    if (auto st = ComputeIntegrityAndWrite(conversational_root, wm, manifests, integrities,
+                                           all_indices, files_written_tmp);
+        !st.ok()) {
+      restore_backup();
+      return core::Result<VocabValidationReport>::Error(st.code, st.message);
+    }
+  }
+
+  for (const auto& [rel, dom] : std::vector<std::pair<std::string, std::string>>{
+           {"CORE/database_schema.hbin", "CORE"},
+           {"CORE/database_manifest.hbin", "CORE"}}) {
+    WrittenFileMeta wm{rel, dom, DbFileType::DbCore, {}, {}};
+    for (const auto& m : manifests) {
+      auto mb = HbinDatabaseCodec::EncodeManifestEntry(m);
+      if (mb.ok()) wm.blocks.push_back(std::move(mb.value));
+    }
+    if (auto st = ComputeIntegrityAndWrite(conversational_root, wm, manifests, integrities,
+                                           all_indices, files_written_tmp);
+        !st.ok()) {
+      restore_backup();
+      return core::Result<VocabValidationReport>::Error(st.code, st.message);
+    }
+  }
+
+  {
+    WrittenFileMeta sr{"SYSTEM/integrity_registry.hbin", "SYSTEM", DbFileType::DbSystem, {}, {}};
+    for (const auto& ie : integrities) {
+      auto ib = HbinDatabaseCodec::EncodeIntegrityEntry(ie);
+      if (ib.ok()) sr.blocks.push_back(std::move(ib.value));
+    }
+    if (auto st = ComputeIntegrityAndWrite(conversational_root, sr, manifests, integrities,
+                                           all_indices, files_written_tmp);
+        !st.ok()) {
+      restore_backup();
+      return core::Result<VocabValidationReport>::Error(st.code, st.message);
+    }
+
+    WrittenFileMeta ci{"CORE/database_integrity.hbin", "CORE", DbFileType::DbCore, {}, {}};
+    for (const auto& ie : integrities) {
+      auto ib = HbinDatabaseCodec::EncodeIntegrityEntry(ie);
+      if (ib.ok()) ci.blocks.push_back(std::move(ib.value));
+    }
+    if (auto st = ComputeIntegrityAndWrite(conversational_root, ci, manifests, integrities,
+                                           all_indices, files_written_tmp);
+        !st.ok()) {
+      restore_backup();
+      return core::Result<VocabValidationReport>::Error(st.code, st.message);
+    }
+  }
+
+  (void)tx.Commit(tx_id);
+  batch_report.accepted = static_cast<std::uint32_t>(combined.size() - existing_count);
+  return core::Result<VocabValidationReport>::Ok(std::move(batch_report));
+}
+
+core::Result<VocabValidationReport> DatasetPipeline::ImportVocabularyBatch(
+    const std::filesystem::path& jsonl_path,
+    const std::filesystem::path& source_root,
+    const std::filesystem::path& conversational_root,
+    const std::string& tx_id) {
+  auto parsed = DatasetImporter::ImportVocabularyJsonlFile(jsonl_path);
+  if (!parsed.ok()) {
+    return core::Result<VocabValidationReport>::Error(parsed.status.code, parsed.status.message);
+  }
+  return IncrementalImportVocabulary(source_root, conversational_root, parsed.value, tx_id);
 }
 
 }  // namespace friday::dataset_pipeline

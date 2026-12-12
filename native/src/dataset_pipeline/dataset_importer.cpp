@@ -104,6 +104,21 @@ class JsonParser {
     return false;
   }
 
+  bool ParseHex4(std::uint32_t& out) {
+    if (pos_ + 4 > src_.size()) return false;
+    std::uint32_t val = 0;
+    for (int i = 0; i < 4; ++i) {
+      const char ch = src_[pos_++];
+      val <<= 4U;
+      if (ch >= '0' && ch <= '9') val |= static_cast<std::uint32_t>(ch - '0');
+      else if (ch >= 'a' && ch <= 'f') val |= static_cast<std::uint32_t>(10 + ch - 'a');
+      else if (ch >= 'A' && ch <= 'F') val |= static_cast<std::uint32_t>(10 + ch - 'A');
+      else return false;
+    }
+    out = val;
+    return true;
+  }
+
   bool ParseString(std::string& out) {
     if (pos_ >= src_.size() || src_[pos_] != '"') return false;
     ++pos_;
@@ -118,9 +133,27 @@ class JsonParser {
           case '"': out.push_back('"'); break;
           case '\\': out.push_back('\\'); break;
           case '/': out.push_back('/'); break;
+          case 'b': out.push_back('\b'); break;
+          case 'f': out.push_back('\f'); break;
           case 'n': out.push_back('\n'); break;
           case 'r': out.push_back('\r'); break;
           case 't': out.push_back('\t'); break;
+          case 'u': {
+            std::uint32_t cp = 0;
+            if (!ParseHex4(cp)) return false;
+            if (cp >= 0xD800U && cp <= 0xDBFFU) {
+              if (pos_ + 6 <= src_.size() && src_[pos_] == '\\' && src_[pos_ + 1] == 'u') {
+                pos_ += 2;
+                std::uint32_t low = 0;
+                if (!ParseHex4(low) || low < 0xDC00U || low > 0xDFFFU) return false;
+                cp = 0x10000U + (((cp - 0xD800U) << 10U) | (low - 0xDC00U));
+              } else {
+                return false;
+              }
+            }
+            out += tokenizer::UnicodeProcessor::EncodeUtf8(cp);
+            break;
+          }
           default: out.push_back(esc); break;
         }
       } else {
@@ -266,6 +299,126 @@ core::Result<std::vector<JsonValue>> ReadJsonlFile(const std::filesystem::path& 
   return core::Result<std::vector<JsonValue>>::Ok(std::move(rows));
 }
 
+std::string InferFrequencyClass(std::uint32_t rank) {
+  if (rank == 0) return "";
+  if (rank <= 150) return "very_common";
+  if (rank <= 600) return "common";
+  if (rank <= 2000) return "uncommon";
+  return "rare";
+}
+
+database::LexicalRecord ParseLexicalFromJson(const JsonValue& j) {
+  database::LexicalRecord r{};
+  r.word_id = j.Field("word_id").AsString();
+  r.original_word = j.Field("original_word").AsString();
+  r.canonical = j.Field("canonical").AsString();
+  if (r.original_word.empty()) r.original_word = r.canonical;
+  if (r.canonical.empty()) r.canonical = r.original_word;
+
+  r.normalized = j.Field("normalized").AsString();
+  if (r.normalized.empty() && !r.canonical.empty()) {
+    r.normalized = tokenizer::UnicodeProcessor::Normalize(r.canonical).normalized_text;
+  }
+  r.language = j.Field("language").AsString();
+  r.script = j.Field("script").AsString();
+  r.native_script = j.Field("native_script").AsString();
+  r.romanized = j.Field("romanized").AsString();
+  r.transliteration = j.Field("transliteration").AsString();
+  if (r.romanized.empty()) r.romanized = r.transliteration;
+  if (r.transliteration.empty()) r.transliteration = r.romanized;
+
+  r.pronunciation = j.Field("pronunciation").AsString();
+  r.ipa = j.Field("ipa").AsString();
+  r.syllables = j.Field("syllables").AsString();
+  r.pos = j.Field("pos").AsString();
+  r.primary_meaning = j.Field("primary_meaning").AsString();
+  r.additional_meanings = j.Field("additional_meanings").AsStringArray();
+  r.short_definition = j.Field("short_definition").AsString();
+  r.detailed_definition = j.Field("detailed_definition").AsString();
+
+  const auto& senses_arr = j.Field("senses");
+  if (senses_arr.type == JsonValue::Type::Array) {
+    std::size_t idx = 1;
+    for (const auto& sj : senses_arr.arr_val) {
+      if (sj.type != JsonValue::Type::Object) continue;
+      database::LexicalSense s{};
+      s.sense_id = sj.Field("sense_id").AsString("S" + std::to_string(idx));
+      s.pos = sj.Field("pos").AsString(r.pos);
+      s.definition = sj.Field("definition").AsString();
+      s.short_definition = sj.Field("short_definition").AsString();
+      s.detailed_definition = sj.Field("detailed_definition").AsString();
+      if (s.definition.empty()) s.definition = s.short_definition;
+      s.context_domain = sj.Field("context_domain").AsString();
+      s.context_meaning = sj.Field("context_meaning").AsString();
+      s.example = sj.Field("example").AsString();
+      s.example_translation = sj.Field("example_translation").AsString();
+      s.synonyms = sj.Field("synonyms").AsStringArray();
+      s.antonyms = sj.Field("antonyms").AsStringArray();
+      s.collocations = sj.Field("collocations").AsStringArray();
+      r.senses.push_back(std::move(s));
+      ++idx;
+    }
+  }
+
+  // Hydrate primary/additional meanings and sense fallback cleanly without fabrication
+  if (r.senses.empty() && (!r.primary_meaning.empty() || !r.short_definition.empty())) {
+    database::LexicalSense s{};
+    s.sense_id = "S1";
+    s.pos = r.pos;
+    s.definition = !r.primary_meaning.empty() ? r.primary_meaning : r.short_definition;
+    s.short_definition = r.short_definition;
+    s.detailed_definition = r.detailed_definition;
+    s.context_domain = j.Field("domain").AsString();
+    const auto ex = j.Field("usage_examples").AsStringArray();
+    const auto ex_tr = j.Field("example_translations").AsStringArray();
+    if (!ex.empty()) s.example = ex[0];
+    if (!ex_tr.empty()) s.example_translation = ex_tr[0];
+    s.synonyms = j.Field("synonyms").AsStringArray();
+    s.antonyms = j.Field("antonyms").AsStringArray();
+    s.collocations = j.Field("collocations").AsStringArray();
+    r.senses.push_back(std::move(s));
+  }
+  if (r.primary_meaning.empty() && !r.senses.empty()) {
+    r.primary_meaning = r.senses[0].definition;
+  }
+  if (r.short_definition.empty() && !r.senses.empty()) {
+    r.short_definition = !r.senses[0].short_definition.empty() ? r.senses[0].short_definition
+                                                               : r.senses[0].definition;
+  }
+  if (r.additional_meanings.empty() && r.senses.size() > 1) {
+    for (std::size_t i = 1; i < r.senses.size(); ++i) {
+      if (!r.senses[i].definition.empty()) {
+        r.additional_meanings.push_back(r.senses[i].definition);
+      }
+    }
+  }
+
+  r.root_word = j.Field("root_word").AsString();
+  r.prefixes = j.Field("prefixes").AsString();
+  r.suffixes = j.Field("suffixes").AsString();
+  r.inflected_forms = j.Field("inflected_forms").AsStringArray();
+  r.derived_forms = j.Field("derived_forms").AsStringArray();
+  r.alternate_forms = j.Field("alternate_forms").AsStringArray();
+  r.collocations = j.Field("collocations").AsStringArray();
+  r.frequency_rank = j.Field("frequency_rank").AsUInt(0);
+  r.frequency_class = j.Field("frequency_class").AsString();
+  if (r.frequency_class.empty()) r.frequency_class = InferFrequencyClass(r.frequency_rank);
+  r.register_type = j.Field("register_type").AsString("neutral");
+  r.domain = j.Field("domain").AsString("general");
+  r.dialect_region = j.Field("dialect_region").AsString();
+  r.is_slang = j.Field("is_slang").AsBool(r.register_type == "slang" || r.domain == "slang");
+  r.slang_category = j.Field("slang_category").AsString();
+  r.related_word_ids = j.Field("related_word_ids").AsStringArray();
+  r.source_id = j.Field("source_id").AsString();
+  r.verification_status = j.Field("verification_status").AsString("verified");
+  const auto sv = j.Field("schema_version").AsUInt(2);
+  r.schema_version = static_cast<std::uint16_t>(sv);
+  r.confidence = static_cast<float>(j.Field("confidence").AsDouble(1.0));
+  r.verified = j.Field("verified").AsBool(true);
+  r.is_synthetic = j.Field("is_synthetic").AsBool(false);
+  return r;
+}
+
 }  // namespace
 
 core::Result<std::vector<database::CharacterRecord>>
@@ -354,6 +507,125 @@ DatasetImporter::GenerateUnicodeBaselineCharacters() {
   return core::Result<std::vector<database::CharacterRecord>>::Ok(std::move(chars));
 }
 
+core::Result<std::vector<database::LexicalRecord>> DatasetImporter::ImportVocabularyJsonlFile(
+    const std::filesystem::path& jsonl_path) {
+  auto rows = ReadJsonlFile(jsonl_path);
+  if (!rows.ok()) {
+    return core::Result<std::vector<database::LexicalRecord>>::Error(rows.status.code,
+                                                                     rows.status.message);
+  }
+  std::vector<database::LexicalRecord> records;
+  records.reserve(rows.value.size());
+  for (const auto& j : rows.value) {
+    records.push_back(ParseLexicalFromJson(j));
+  }
+  return core::Result<std::vector<database::LexicalRecord>>::Ok(std::move(records));
+}
+
+core::Result<std::vector<database::LexicalRecord>> DatasetImporter::ImportVocabularyTsvFile(
+    const std::filesystem::path& tsv_path) {
+  std::ifstream in(tsv_path);
+  if (!in.is_open()) {
+    return core::Result<std::vector<database::LexicalRecord>>::Error(
+        core::ErrorCode::NotFound, "Missing TSV file: " + tsv_path.string());
+  }
+  std::vector<database::LexicalRecord> out;
+  std::string line;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.empty() || line[0] == '#') continue;
+    auto cols = SplitDelim(line, '\t');
+    if (cols.size() < 24) {
+      return core::Result<std::vector<database::LexicalRecord>>::Error(
+          core::ErrorCode::StorageCorruption,
+          "Malformed TSV row in " + tsv_path.filename().string());
+    }
+    database::LexicalRecord r{};
+    r.word_id = cols[0];
+    r.original_word = cols[1];
+    r.canonical = cols[1];
+    r.normalized = tokenizer::UnicodeProcessor::Normalize(r.canonical).normalized_text;
+    r.language = cols[2];
+    r.script = cols[3];
+    r.native_script = (r.language == "hi" || r.language == "en") ? r.canonical : "";
+    r.transliteration = (cols[4] == "-") ? "" : cols[4];
+    r.romanized = r.transliteration;
+    r.ipa = (cols[5] == "-") ? "" : cols[5];
+    r.pos = cols[6];
+    const auto syns = CleanPipeList(cols[13]);
+    const auto ants = CleanPipeList(cols[14]);
+    const auto exs = CleanPipeList(cols[15]);
+    std::size_t sidx = 0;
+    for (const auto& raw_sense : CleanPipeList(cols[7])) {
+      database::LexicalSense s{};
+      const auto colon = raw_sense.find(':');
+      const auto dbl_colon = raw_sense.find("::");
+      const auto lb = raw_sense.find('[');
+      const auto rb = raw_sense.find(']');
+      s.sense_id = (colon != std::string::npos) ? raw_sense.substr(0, colon)
+                                                : ("S" + std::to_string(sidx + 1));
+      s.pos = r.pos;
+      const std::size_t def_start = (colon != std::string::npos) ? colon + 1 : 0;
+      const std::size_t def_end =
+          (lb != std::string::npos) ? lb
+                                    : ((dbl_colon != std::string::npos) ? dbl_colon : raw_sense.size());
+      if (def_end > def_start) {
+        s.definition = raw_sense.substr(def_start, def_end - def_start);
+        s.short_definition = s.definition;
+      }
+      if (lb != std::string::npos && rb != std::string::npos && rb > lb) {
+        s.context_domain = raw_sense.substr(lb + 1, rb - lb - 1);
+      }
+      if (dbl_colon != std::string::npos && dbl_colon + 2 < raw_sense.size()) {
+        s.example = raw_sense.substr(dbl_colon + 2);
+      } else if (sidx < exs.size()) {
+        s.example = exs[sidx];
+      }
+      s.synonyms = syns;
+      s.antonyms = ants;
+      r.senses.push_back(std::move(s));
+      ++sidx;
+    }
+    if (!r.senses.empty()) {
+      r.primary_meaning = r.senses[0].definition;
+      r.short_definition = r.senses[0].definition;
+      for (std::size_t i = 1; i < r.senses.size(); ++i) {
+        r.additional_meanings.push_back(r.senses[i].definition);
+      }
+    }
+    r.root_word = (cols[8] == "-") ? "" : cols[8];
+    if (r.language == "hinglish" && r.native_script.empty() &&
+        tokenizer::UnicodeProcessor::DetectDominantScript(r.root_word) ==
+            tokenizer::ScriptType::Devanagari) {
+      r.native_script = r.root_word;
+    }
+    r.prefixes = (cols[9] == "-") ? "" : cols[9];
+    r.suffixes = (cols[10] == "-") ? "" : cols[10];
+    r.inflected_forms = CleanPipeList(cols[11]);
+    r.derived_forms = CleanPipeList(cols[12]);
+    if (r.language == "hinglish") {
+      for (const auto& form : r.inflected_forms) {
+        if (form != r.canonical) r.alternate_forms.push_back(form);
+      }
+    }
+    r.frequency_rank = static_cast<std::uint32_t>(std::stoul(cols[16]));
+    r.frequency_class = InferFrequencyClass(r.frequency_rank);
+    r.register_type = cols[17];
+    r.domain = cols[18];
+    r.is_slang = (r.register_type == "slang" || r.domain == "slang");
+    r.related_word_ids = CleanPipeList(cols[19]);
+    r.source_id = cols[20];
+    r.confidence = std::stof(cols[21]);
+    r.verified = (cols[22] == "1" || cols[22] == "true");
+    r.is_synthetic = (cols[23] == "1" || cols[23] == "true");
+    r.verification_status = r.is_synthetic ? "synthetic_verified"
+                          : (r.verified ? "verified" : "unverified");
+    r.schema_version = 2;
+    out.push_back(std::move(r));
+  }
+  return core::Result<std::vector<database::LexicalRecord>>::Ok(std::move(out));
+}
+
 core::Result<SourceBundle> DatasetImporter::ImportSourceDirectory(
     const std::filesystem::path& source_root) {
   SourceBundle bundle{};
@@ -383,78 +655,28 @@ core::Result<SourceBundle> DatasetImporter::ImportSourceDirectory(
     }
   }
 
-  // 2. Vocabulary TSV
+  // 2. Vocabulary TSV (baseline 36 records) + Expanded JSONL datasets
   {
-    const auto tsv_path = source_root / "vocabulary" / "core_vocabulary.tsv";
-    std::ifstream in(tsv_path);
-    if (!in.is_open()) {
-      return core::Result<SourceBundle>::Error(core::ErrorCode::NotFound,
-                                               "Missing core_vocabulary.tsv");
+    auto core_vocab = ImportVocabularyTsvFile(source_root / "vocabulary" / "core_vocabulary.tsv");
+    if (!core_vocab.ok()) {
+      return core::Result<SourceBundle>::Error(core_vocab.status.code, core_vocab.status.message);
     }
-    std::string line;
-    while (std::getline(in, line)) {
-      if (!line.empty() && line.back() == '\r') line.pop_back();
-      if (line.empty() || line[0] == '#') continue;
-      auto cols = SplitDelim(line, '\t');
-      if (cols.size() < 24) {
-        return core::Result<SourceBundle>::Error(core::ErrorCode::StorageCorruption,
-                                                 "Malformed TSV row in core_vocabulary.tsv");
+    bundle.vocabulary = std::move(core_vocab.value);
+
+    for (const char* fname : {"english_vocabulary.jsonl", "hindi_vocabulary.jsonl",
+                              "hinglish_vocabulary.jsonl", "custom_vocabulary.jsonl"}) {
+      const auto jsonl_path = source_root / "vocabulary" / fname;
+      std::error_code ec;
+      if (std::filesystem::exists(jsonl_path, ec)) {
+        auto extra = ImportVocabularyJsonlFile(jsonl_path);
+        if (!extra.ok()) {
+          return core::Result<SourceBundle>::Error(extra.status.code, extra.status.message);
+        }
+        bundle.vocabulary.reserve(bundle.vocabulary.size() + extra.value.size());
+        for (auto& rec : extra.value) {
+          bundle.vocabulary.push_back(std::move(rec));
+        }
       }
-      database::LexicalRecord r{};
-      r.word_id = cols[0];
-      r.canonical = cols[1];
-      r.normalized = tokenizer::UnicodeProcessor::Normalize(r.canonical).normalized_text;
-      r.language = cols[2];
-      r.script = cols[3];
-      r.transliteration = cols[4];
-      r.ipa = cols[5];
-      r.pos = cols[6];
-      const auto syns = CleanPipeList(cols[13]);
-      const auto ants = CleanPipeList(cols[14]);
-      const auto exs = CleanPipeList(cols[15]);
-      std::size_t sidx = 0;
-      for (const auto& raw_sense : CleanPipeList(cols[7])) {
-        database::LexicalSense s{};
-        const auto colon = raw_sense.find(':');
-        const auto dbl_colon = raw_sense.find("::");
-        const auto lb = raw_sense.find('[');
-        const auto rb = raw_sense.find(']');
-        s.sense_id = (colon != std::string::npos) ? raw_sense.substr(0, colon)
-                                                  : ("S" + std::to_string(sidx + 1));
-        const std::size_t def_start = (colon != std::string::npos) ? colon + 1 : 0;
-        const std::size_t def_end =
-            (lb != std::string::npos) ? lb
-                                      : ((dbl_colon != std::string::npos) ? dbl_colon : raw_sense.size());
-        if (def_end > def_start) {
-          s.definition = raw_sense.substr(def_start, def_end - def_start);
-        }
-        if (lb != std::string::npos && rb != std::string::npos && rb > lb) {
-          s.context_domain = raw_sense.substr(lb + 1, rb - lb - 1);
-        }
-        if (dbl_colon != std::string::npos && dbl_colon + 2 < raw_sense.size()) {
-          s.example = raw_sense.substr(dbl_colon + 2);
-        } else if (sidx < exs.size()) {
-          s.example = exs[sidx];
-        }
-        s.synonyms = syns;
-        s.antonyms = ants;
-        r.senses.push_back(std::move(s));
-        ++sidx;
-      }
-      r.root_word = (cols[8] == "-") ? "" : cols[8];
-      r.prefixes = (cols[9] == "-") ? "" : cols[9];
-      r.suffixes = (cols[10] == "-") ? "" : cols[10];
-      r.inflected_forms = CleanPipeList(cols[11]);
-      r.derived_forms = CleanPipeList(cols[12]);
-      r.frequency_rank = static_cast<std::uint32_t>(std::stoul(cols[16]));
-      r.register_type = cols[17];
-      r.domain = cols[18];
-      r.related_word_ids = CleanPipeList(cols[19]);
-      r.source_id = cols[20];
-      r.confidence = std::stof(cols[21]);
-      r.verified = (cols[22] == "1" || cols[22] == "true");
-      r.is_synthetic = (cols[23] == "1" || cols[23] == "true");
-      bundle.vocabulary.push_back(std::move(r));
     }
   }
 

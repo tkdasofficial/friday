@@ -183,7 +183,7 @@ core::Result<BlockHeader> ParseBlockHeader(std::span<const std::uint8_t> bytes) 
     return core::Result<BlockHeader>::Error(core::ErrorCode::DecodeFailure, "Invalid HBLK magic");
   }
   b.block_version = ReadLe16(bytes, 4);
-  if (b.block_version != 1U) {
+  if (b.block_version != kBlockVersionV1 && b.block_version != kBlockVersionV2) {
     return core::Result<BlockHeader>::Error(core::ErrorCode::SchemaIncompatible,
                                            "Unsupported HBLK block version");
   }
@@ -290,13 +290,25 @@ void ByteWriter::WriteBytes(std::span<const std::uint8_t> bytes) {
 
 core::Result<std::vector<std::uint8_t>> EncodeBlock(
     BlockType type, std::span<const std::uint8_t> payload, std::uint32_t block_flags) {
+  return EncodeBlockVersioned(type, kBlockVersionV1, payload, block_flags);
+}
+
+core::Result<std::vector<std::uint8_t>> EncodeBlockVersioned(
+    BlockType type,
+    std::uint16_t block_version,
+    std::span<const std::uint8_t> payload,
+    std::uint32_t block_flags) {
+  if (block_version != kBlockVersionV1 && block_version != kBlockVersionV2) {
+    return core::Result<std::vector<std::uint8_t>>::Error(
+        core::ErrorCode::SchemaIncompatible, "Unsupported HBLK block version for encoding");
+  }
   if (payload.size() > kMaxBlockPayloadBytes) {
     return core::Result<std::vector<std::uint8_t>>::Error(
         core::ErrorCode::InvalidArgument, "Block payload exceeds maximum allowed size");
   }
   ByteWriter w;
   w.WriteBytes(kHblkMagic);
-  w.WriteU16(1U);
+  w.WriteU16(block_version);
   w.WriteU16(static_cast<std::uint16_t>(type));
   w.WriteU32(static_cast<std::uint32_t>(payload.size()));
   w.WriteU32(ComputeCrc32(payload));

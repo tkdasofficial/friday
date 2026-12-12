@@ -90,23 +90,39 @@ core::Status Tokenizer::RegisterSubwordPiece(const std::string& piece) {
 core::Status Tokenizer::BuildFromDatabase(database::DatabaseManager& db) {
   const auto vocab_entries = db.QueryDomain("VOCABULARY");
   for (const auto& idx : vocab_entries) {
-    (void)RegisterSubwordPiece(idx.sub_key);
-    auto blk = db.LoadRecordBlock(idx.record_id);
-    if (blk.ok()) {
-      auto dec = database::HbinDatabaseCodec::DecodeLexical(blk.value);
-      if (dec.ok()) {
-        (void)RegisterSubwordPiece(dec.value.canonical);
-        (void)RegisterSubwordPiece(dec.value.normalized);
-        if (!dec.value.root_word.empty()) (void)RegisterSubwordPiece(dec.value.root_word);
-        for (const auto& f : dec.value.inflected_forms) {
-          (void)RegisterSubwordPiece(f);
-        }
-        for (const auto& d : dec.value.derived_forms) {
-          (void)RegisterSubwordPiece(d);
-        }
+    if (!idx.sub_key.empty()) {
+      (void)RegisterSubwordPiece(idx.sub_key);
+      if (idx.language == "en" || idx.language == "hinglish") {
+        (void)RegisterSubwordPiece(UnicodeProcessor::ToLowerAscii(idx.sub_key));
       }
     }
   }
+  // Sequentially register inflected/variant forms without thrashing DatabaseManager's bounded LRU cache.
+  const auto register_vocab_file = [&](const std::filesystem::path& file_path) {
+    std::error_code ec;
+    if (!std::filesystem::exists(file_path, ec)) return;
+    auto blocks = database::HbinDatabaseReader::ReadAllBlocks(file_path, 32U * 1024U * 1024U);
+    if (!blocks.ok()) return;
+    for (const auto& blk : blocks.value) {
+      auto dec = database::HbinDatabaseCodec::DecodeLexical(blk);
+      if (!dec.ok()) continue;
+      if (!dec.value.canonical.empty()) (void)RegisterSubwordPiece(dec.value.canonical);
+      if (!dec.value.normalized.empty()) (void)RegisterSubwordPiece(dec.value.normalized);
+      if (!dec.value.romanized.empty()) (void)RegisterSubwordPiece(dec.value.romanized);
+      for (const auto& f : dec.value.inflected_forms) {
+        (void)RegisterSubwordPiece(f);
+      }
+      for (const auto& d : dec.value.derived_forms) {
+        (void)RegisterSubwordPiece(d);
+      }
+      for (const auto& a : dec.value.alternate_forms) {
+        (void)RegisterSubwordPiece(a);
+      }
+    }
+  };
+  register_vocab_file(db.root() / "VOCABULARY" / "common_words.hbin");
+  register_vocab_file(db.root() / "VOCABULARY" / "spelling_variants.hbin");
+
   const auto morph_entries = db.QueryDomain("MORPHOLOGY");
   for (const auto& idx : morph_entries) {
     auto blk = db.LoadRecordBlock(idx.record_id);

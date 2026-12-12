@@ -63,8 +63,11 @@ class UnicodeProcessor {
   [[nodiscard]] static std::vector<WordSpan> SegmentWords(std::string_view utf8_text);
   [[nodiscard]] static std::vector<std::string> SegmentSentences(std::string_view utf8_text);
 
+  [[nodiscard]] static bool IsValidUtf8(std::string_view utf8_text) noexcept;
+  [[nodiscard]] static bool HasMalformedUnicode(std::string_view utf8_text) noexcept;
   [[nodiscard]] static std::string ToLowerAscii(std::string_view text);
   [[nodiscard]] static std::string NormalizeHinglishVariant(std::string_view roman_token);
+  [[nodiscard]] static std::string NormalizePronunciationKey(std::string_view text);
   [[nodiscard]] static ScriptType DetectDominantScript(std::string_view utf8_text) noexcept;
   [[nodiscard]] static const char* ScriptName(ScriptType script) noexcept;
 

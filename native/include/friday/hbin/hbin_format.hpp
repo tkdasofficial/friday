@@ -16,6 +16,8 @@ inline constexpr std::array<std::uint8_t, 4> kHbinMagic = {'H', 'B', 'I', 'N'};
 inline constexpr std::array<std::uint8_t, 4> kHblkMagic = {'H', 'B', 'L', 'K'};
 inline constexpr std::uint16_t kSchemaMajor = 1;
 inline constexpr std::uint16_t kSchemaMinor = 0;
+inline constexpr std::uint16_t kBlockVersionV1 = 1;
+inline constexpr std::uint16_t kBlockVersionV2 = 2;
 inline constexpr std::size_t kFileHeaderSize = 32;
 inline constexpr std::size_t kBlockHeaderSize = 20;
 inline constexpr std::uint32_t kMaxBlockPayloadBytes = 65536;
@@ -111,6 +113,12 @@ class ByteWriter {
 
 [[nodiscard]] core::Result<std::vector<std::uint8_t>> EncodeBlock(
     BlockType type, std::span<const std::uint8_t> payload, std::uint32_t block_flags);
+
+[[nodiscard]] core::Result<std::vector<std::uint8_t>> EncodeBlockVersioned(
+    BlockType type,
+    std::uint16_t block_version,
+    std::span<const std::uint8_t> payload,
+    std::uint32_t block_flags);
 
 [[nodiscard]] core::Result<std::vector<std::uint8_t>> EncodeHbinFile(
     FileType file_type, std::uint16_t flags, const std::vector<std::vector<std::uint8_t>>& blocks);

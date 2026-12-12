@@ -92,6 +92,14 @@ else()
     )
     add_test(NAME ConversationalDbTests COMMAND conversational_db_tests ${CMAKE_CURRENT_SOURCE_DIR}/../DATABASE)
 
+    add_executable(vocab_db_tests
+        tests/vocab_db_tests.cpp
+    )
+    target_link_libraries(vocab_db_tests PRIVATE
+        friday_core_lib
+    )
+    add_test(NAME VocabDbTests COMMAND vocab_db_tests ${CMAKE_CURRENT_SOURCE_DIR}/../DATABASE)
+
     add_executable(voice_engine_tests
         tests/voice_engine_tests.cpp
     )
@@ -99,4 +107,11 @@ else()
         friday_core_lib
     )
     add_test(NAME VoiceEngineTests COMMAND voice_engine_tests ${CMAKE_CURRENT_SOURCE_DIR}/..)
+
+    add_executable(dataset_pipeline_cli
+        src/dataset_pipeline/dataset_pipeline_cli.cpp
+    )
+    target_link_libraries(dataset_pipeline_cli PRIVATE
+        friday_core_lib
+    )
 endif()

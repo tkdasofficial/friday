@@ -21,12 +21,22 @@ int main(int argc, char** argv) {
             << "  cleaned_records=" << r.cleaned_records << "\n"
             << "  duplicates_removed=" << r.duplicates_removed << "\n"
             << "  rejected_records=" << r.rejected_records << "\n"
+            << "  vocab_breakdown: en=" << r.vocab_english
+            << " hi=" << r.vocab_hindi
+            << " hinglish=" << r.vocab_hinglish
+            << " total=" << (r.vocab_english + r.vocab_hindi + r.vocab_hinglish)
+            << " senses=" << r.vocab_senses
+            << " lookup_keys=" << r.vocab_lookup_keys << "\n"
             << "  train/val/test=" << r.train_samples << "/" << r.validation_samples << "/"
             << r.test_samples << " (leakage=" << r.leakage_conflicts_detected << ")\n"
             << "  hbin_files_written=" << r.hbin_files_written << "\n"
             << "  total_indexed_records=" << r.total_indexed_records << "\n"
             << "  verified_records=" << r.verified_records << "\n"
             << "  synthetic_records=" << r.synthetic_records << "\n";
+  for (const auto& rej : r.rejected_vocab_details) {
+    std::cout << "  [REJECTED] id=" << rej.word_id << " word=" << rej.original_word
+              << " lang=" << rej.language << " reason=" << rej.reason << "\n";
+  }
 
   // Verify the generated database immediately via DatabaseManager
   friday::database::DatabaseManager db(64, 256 * 1024);

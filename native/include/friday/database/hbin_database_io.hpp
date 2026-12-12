@@ -20,7 +20,13 @@ class HbinDatabaseCodec {
   [[nodiscard]] static core::Result<CharacterRecord> DecodeCharacter(std::span<const std::uint8_t> blk);
 
   [[nodiscard]] static core::Result<std::vector<std::uint8_t>> EncodeLexical(const LexicalRecord& r);
+  [[nodiscard]] static core::Result<std::vector<std::uint8_t>> EncodeLexicalV1(const LexicalRecord& r);
   [[nodiscard]] static core::Result<LexicalRecord> DecodeLexical(std::span<const std::uint8_t> blk);
+
+  [[nodiscard]] static core::Result<std::vector<std::uint8_t>> EncodeVocabLookupEntry(
+      const VocabLookupEntry& e);
+  [[nodiscard]] static core::Result<VocabLookupEntry> DecodeVocabLookupEntry(
+      std::span<const std::uint8_t> blk);
 
   [[nodiscard]] static core::Result<std::vector<std::uint8_t>> EncodeMorphology(const MorphologyRecord& r);
   [[nodiscard]] static core::Result<MorphologyRecord> DecodeMorphology(std::span<const std::uint8_t> blk);

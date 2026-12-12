@@ -90,21 +90,29 @@ void CacheManager::EvictIfNeeded() {
 
 core::Status IndexManager::LoadIndices(const std::filesystem::path& db_root) {
   std::unique_lock lock(mutex_);
+  entries_.clear();
   by_id_.clear();
   by_domain_.clear();
+  by_domain_subkey_.clear();
+  by_rel_path_.clear();
 
   const auto global_idx_path = db_root / "INDEX" / "global_word_index.hbin";
   auto blocks = HbinDatabaseReader::ReadAllBlocks(global_idx_path);
   if (!blocks.ok()) {
     return blocks.status;
   }
+  entries_.reserve(blocks.value.size());
   for (const auto& blk : blocks.value) {
     auto dec = HbinDatabaseCodec::DecodeIndexEntry(blk);
     if (!dec.ok()) {
       return dec.status;
     }
-    by_domain_[dec.value.domain].push_back(dec.value);
-    by_id_.emplace(dec.value.record_id, std::move(dec.value));
+    const std::size_t idx = entries_.size();
+    by_id_.emplace(dec.value.record_id, idx);
+    by_domain_[dec.value.domain].push_back(idx);
+    by_domain_subkey_[dec.value.domain + "\x1F" + LowerAscii(dec.value.sub_key)].push_back(idx);
+    by_rel_path_[dec.value.relative_path].push_back(idx);
+    entries_.push_back(std::move(dec.value));
   }
   return core::Status::Ok();
 }
@@ -113,45 +121,60 @@ std::optional<DbIndexEntry> IndexManager::FindById(const std::string& record_id)
   std::shared_lock lock(mutex_);
   auto it = by_id_.find(record_id);
   if (it == by_id_.end()) return std::nullopt;
-  return it->second;
+  return entries_[it->second];
 }
 
 std::vector<DbIndexEntry> IndexManager::FindByDomain(const std::string& domain) const {
   std::shared_lock lock(mutex_);
   auto it = by_domain_.find(domain);
   if (it == by_domain_.end()) return {};
-  return it->second;
+  std::vector<DbIndexEntry> out;
+  out.reserve(it->second.size());
+  for (std::size_t idx : it->second) {
+    out.push_back(entries_[idx]);
+  }
+  return out;
 }
 
 std::vector<DbIndexEntry> IndexManager::FindBySubKey(const std::string& domain,
                                                      const std::string& sub_key) const {
   std::shared_lock lock(mutex_);
-  auto it = by_domain_.find(domain);
-  if (it == by_domain_.end()) return {};
-  const std::string needle = LowerAscii(sub_key);
+  const std::string key = domain + "\x1F" + LowerAscii(sub_key);
+  auto it = by_domain_subkey_.find(key);
+  if (it == by_domain_subkey_.end()) return {};
   std::vector<DbIndexEntry> out;
-  for (const auto& e : it->second) {
-    if (LowerAscii(e.sub_key) == needle) {
-      out.push_back(e);
-    }
+  out.reserve(it->second.size());
+  for (std::size_t idx : it->second) {
+    out.push_back(entries_[idx]);
   }
   return out;
 }
 
 std::vector<DbIndexEntry> IndexManager::FindByRelativePath(const std::string& rel_path) const {
   std::shared_lock lock(mutex_);
+  auto it = by_rel_path_.find(rel_path);
+  if (it == by_rel_path_.end()) return {};
   std::vector<DbIndexEntry> out;
-  for (const auto& [_, e] : by_id_) {
-    if (e.relative_path == rel_path) {
-      out.push_back(e);
-    }
+  out.reserve(it->second.size());
+  for (std::size_t idx : it->second) {
+    out.push_back(entries_[idx]);
   }
   return out;
 }
 
 std::uint32_t IndexManager::TotalEntries() const noexcept {
   std::shared_lock lock(mutex_);
-  return static_cast<std::uint32_t>(by_id_.size());
+  return static_cast<std::uint32_t>(entries_.size());
+}
+
+std::uint64_t IndexManager::EstimatedMemoryBytes() const noexcept {
+  std::shared_lock lock(mutex_);
+  std::uint64_t total = entries_.size() * 96ULL;
+  for (const auto& e : entries_) {
+    total += e.record_id.size() + e.domain.size() + e.sub_key.size() + e.language.size() +
+             e.relative_path.size();
+  }
+  return total;
 }
 
 core::Status IntegrityManager::LoadAndVerify(const std::filesystem::path& db_root) {
@@ -298,11 +321,32 @@ core::Result<std::vector<std::uint8_t>> SchemaMigrationManager::MigrateBlockV1To
       std::vector<std::uint8_t>(block_bytes.begin(), block_bytes.end()));
 }
 
+core::Result<std::vector<std::uint8_t>> SchemaMigrationManager::MigrateLexicalBlockV1ToV2(
+    std::span<const std::uint8_t> block_bytes) const {
+  auto hdr = hbin::ParseBlockHeader(block_bytes);
+  if (!hdr.ok()) {
+    return core::Result<std::vector<std::uint8_t>>::Error(hdr.status.code, hdr.status.message);
+  }
+  if (hdr.value.block_type != static_cast<std::uint16_t>(DbBlockType::LexicalEntry)) {
+    return core::Result<std::vector<std::uint8_t>>::Error(core::ErrorCode::InvalidArgument,
+                                                          "Block is not a LexicalEntry");
+  }
+  if (hdr.value.block_version == hbin::kBlockVersionV2) {
+    return core::Result<std::vector<std::uint8_t>>::Ok(
+        std::vector<std::uint8_t>(block_bytes.begin(), block_bytes.end()));
+  }
+  auto dec = HbinDatabaseCodec::DecodeLexical(block_bytes);
+  if (!dec.ok()) {
+    return core::Result<std::vector<std::uint8_t>>::Error(dec.status.code, dec.status.message);
+  }
+  dec.value.schema_version = hbin::kBlockVersionV2;
+  return HbinDatabaseCodec::EncodeLexical(dec.value);
+}
+
 DatabaseManager::DatabaseManager(std::size_t cache_entries, std::size_t cache_bytes)
     : cache_(cache_entries, cache_bytes) {}
 
-core::Status DatabaseManager::Initialize(const std::filesystem::path& db_root) {
-  std::unique_lock lock(mutex_);
+core::Status DatabaseManager::InitializeUnlocked(const std::filesystem::path& db_root) {
   initialized_ = false;
   cache_.Clear();
   disk_reads_ = 0;
@@ -338,6 +382,25 @@ core::Status DatabaseManager::Initialize(const std::filesystem::path& db_root) {
   }
   initialized_ = true;
   return core::Status::Ok();
+}
+
+core::Status DatabaseManager::Initialize(const std::filesystem::path& db_root) {
+  std::unique_lock lock(mutex_);
+  return InitializeUnlocked(db_root);
+}
+
+core::Status DatabaseManager::Reload() {
+  std::unique_lock lock(mutex_);
+  if (db_root_.empty()) {
+    return core::Status::Error(core::ErrorCode::InvalidArgument, "Database root not set");
+  }
+  const auto root_copy = db_root_;
+  return InitializeUnlocked(root_copy);
+}
+
+bool DatabaseManager::IsInitialized() const noexcept {
+  std::shared_lock lock(mutex_);
+  return initialized_;
 }
 
 core::Result<std::vector<std::uint8_t>> DatabaseManager::LoadRecordBlock(
@@ -389,7 +452,7 @@ DbStats DatabaseManager::GetStats() const {
       .cache_misses = cache_.misses(),
       .disk_block_reads = disk_reads_,
       .estimated_ram_bytes = static_cast<std::uint64_t>(cache_.current_bytes()) +
-                             static_cast<std::uint64_t>(index_.TotalEntries()) * 160ULL,
+                             index_.EstimatedMemoryBytes(),
       .db_version = version_info_.db_version,
   };
 }

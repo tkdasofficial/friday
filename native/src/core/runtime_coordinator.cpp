@@ -324,7 +324,7 @@ std::string RuntimeCoordinator::InspectKnowledgeJson(const std::string& mode,
 
   std::ostringstream oss;
   if (mode == "VOCABULARY") {
-    auto res = query.empty() ? lang_pipeline_->vocabulary_manager().GetByLanguage("en")
+    auto res = query.empty() ? lang_pipeline_->vocabulary_manager().GetByLanguage("en", 24)
                              : lang_pipeline_->vocabulary_manager().LookupWord(query);
     if (!res.ok()) return "{\"items\":[]}";
     oss << "{\"mode\":\"VOCABULARY\",\"items\":[";
@@ -332,14 +332,17 @@ std::string RuntimeCoordinator::InspectKnowledgeJson(const std::string& mode,
     for (const auto& v : res.value) {
       if (!first) oss << ",";
       first = false;
+      const std::string& meaning =
+          !v.primary_meaning.empty()
+              ? v.primary_meaning
+              : (v.senses.empty() ? "" : v.senses.front().definition);
       oss << "{\"id\":\"" << EscapeJson(v.word_id) << "\","
           << "\"canonical\":\"" << EscapeJson(v.canonical) << "\","
           << "\"language\":\"" << EscapeJson(v.language) << "\","
           << "\"script\":\"" << EscapeJson(v.script) << "\","
           << "\"pos\":\"" << EscapeJson(v.pos) << "\","
           << "\"senseCount\":" << v.senses.size() << ","
-          << "\"primaryMeaning\":\""
-          << EscapeJson(v.senses.empty() ? "" : v.senses.front().definition) << "\","
+          << "\"primaryMeaning\":\"" << EscapeJson(meaning) << "\","
           << "\"verified\":" << (v.verified ? "true" : "false") << "}";
     }
     oss << "]}";

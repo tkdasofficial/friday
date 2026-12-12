@@ -56,11 +56,15 @@ class IndexManager {
                                                        const std::string& sub_key) const;
   [[nodiscard]] std::vector<DbIndexEntry> FindByRelativePath(const std::string& rel_path) const;
   [[nodiscard]] std::uint32_t TotalEntries() const noexcept;
+  [[nodiscard]] std::uint64_t EstimatedMemoryBytes() const noexcept;
 
  private:
   mutable std::shared_mutex mutex_;
-  std::unordered_map<std::string, DbIndexEntry> by_id_;
-  std::unordered_map<std::string, std::vector<DbIndexEntry>> by_domain_;
+  std::vector<DbIndexEntry> entries_;
+  std::unordered_map<std::string, std::size_t> by_id_;
+  std::unordered_map<std::string, std::vector<std::size_t>> by_domain_;
+  std::unordered_map<std::string, std::vector<std::size_t>> by_domain_subkey_;
+  std::unordered_map<std::string, std::vector<std::size_t>> by_rel_path_;
 };
 
 class IntegrityManager {
@@ -94,6 +98,8 @@ class SchemaMigrationManager {
                                                          std::uint16_t expected_major) const;
   [[nodiscard]] core::Result<std::vector<std::uint8_t>> MigrateBlockV1ToV1(
       std::span<const std::uint8_t> block_bytes) const;
+  [[nodiscard]] core::Result<std::vector<std::uint8_t>> MigrateLexicalBlockV1ToV2(
+      std::span<const std::uint8_t> block_bytes) const;
 };
 
 class DatabaseManager {
@@ -102,6 +108,8 @@ class DatabaseManager {
                            std::size_t cache_bytes = 512 * 1024);
 
   [[nodiscard]] core::Status Initialize(const std::filesystem::path& db_root);
+  [[nodiscard]] core::Status Reload();
+  [[nodiscard]] bool IsInitialized() const noexcept;
   [[nodiscard]] core::Result<std::vector<std::uint8_t>> LoadRecordBlock(const std::string& record_id);
   [[nodiscard]] std::vector<DbIndexEntry> QueryDomain(const std::string& domain) const;
   [[nodiscard]] std::vector<DbIndexEntry> QuerySubKey(const std::string& domain,
@@ -115,6 +123,8 @@ class DatabaseManager {
   [[nodiscard]] SchemaMigrationManager& migration_manager() noexcept { return migration_; }
 
  private:
+  core::Status InitializeUnlocked(const std::filesystem::path& db_root);
+
   std::filesystem::path db_root_;
   bool initialized_{false};
   DbVersionInfo version_info_{};

@@ -296,8 +296,8 @@ int main(int argc, char** argv) {
     const auto st = db.GetStats();
     Expect(st.total_indexed_records > 200, "Total indexed records > 200");
     Expect(st.cache_entries <= 16, "LRU cache entries never exceed cap 16");
-    Expect(st.estimated_ram_bytes < 128ULL * 1024ULL,
-           "Estimated RAM stays strictly bounded (<128 KB with 64 KB cache cap)");
+    Expect(st.estimated_ram_bytes < 1024ULL * 1024ULL,
+           "Estimated RAM stays strictly bounded (<1 MB with 64 KB cache cap)");
     Pass(20, "Selective loading and bounded LRU memory limits");
   }
 

@@ -28,13 +28,20 @@ bool ReadVecStr(hbin::ByteReader& r, std::vector<std::string>& vec) {
 }
 
 template <typename Fn>
-core::Result<std::vector<std::uint8_t>> WrapBlock(DbBlockType bt, Fn&& writer_fn) {
+core::Result<std::vector<std::uint8_t>> WrapBlockVersioned(
+    DbBlockType bt, std::uint16_t block_version, Fn&& writer_fn) {
   hbin::ByteWriter w;
   if (!writer_fn(w)) {
     return core::Result<std::vector<std::uint8_t>>::Error(
         core::ErrorCode::InvalidArgument, "String length exceeded uint16 in HBIN block");
   }
-  return hbin::EncodeBlock(static_cast<hbin::BlockType>(bt), w.buffer(), 1U);
+  return hbin::EncodeBlockVersioned(
+      static_cast<hbin::BlockType>(bt), block_version, w.buffer(), 1U);
+}
+
+template <typename Fn>
+core::Result<std::vector<std::uint8_t>> WrapBlock(DbBlockType bt, Fn&& writer_fn) {
+  return WrapBlockVersioned(bt, hbin::kBlockVersionV1, std::forward<Fn>(writer_fn));
 }
 
 template <typename T, typename Fn>
@@ -59,6 +66,39 @@ core::Result<T> UnwrapBlock(std::span<const std::uint8_t> blk, DbBlockType expec
     return core::Result<T>::Error(core::ErrorCode::DecodeFailure, "Malformed block payload");
   }
   return core::Result<T>::Ok(std::move(out));
+}
+
+template <typename T, typename Fn>
+core::Result<T> UnwrapBlockVersioned(
+    std::span<const std::uint8_t> blk, DbBlockType expected, Fn&& reader_fn) {
+  auto hdr = hbin::ParseBlockHeader(blk);
+  if (!hdr.ok()) {
+    return core::Result<T>::Error(hdr.status.code, hdr.status.message);
+  }
+  if (hdr.value.block_type != static_cast<std::uint16_t>(expected)) {
+    return core::Result<T>::Error(core::ErrorCode::SchemaIncompatible, "Block type mismatch");
+  }
+  if (blk.size() != hbin::kBlockHeaderSize + hdr.value.payload_length) {
+    return core::Result<T>::Error(core::ErrorCode::StorageCorruption, "Block size mismatch");
+  }
+  const auto payload = blk.subspan(hbin::kBlockHeaderSize);
+  if (hbin::ComputeCrc32(payload) != hdr.value.payload_crc32) {
+    return core::Result<T>::Error(core::ErrorCode::IntegrityFailed, "Block CRC32 mismatch");
+  }
+  hbin::ByteReader r(payload);
+  T out{};
+  if (!reader_fn(r, hdr.value.block_version, out) || !r.eof()) {
+    return core::Result<T>::Error(core::ErrorCode::DecodeFailure, "Malformed block payload");
+  }
+  return core::Result<T>::Ok(std::move(out));
+}
+
+std::string DeriveFrequencyClass(std::uint32_t rank) {
+  if (rank == 0) return "uncommon";
+  if (rank <= 150) return "very_common";
+  if (rank <= 600) return "common";
+  if (rank <= 1500) return "uncommon";
+  return "rare";
 }
 
 std::uint32_t FloatToU32(float f) noexcept {
@@ -110,11 +150,13 @@ core::Result<CharacterRecord> HbinDatabaseCodec::DecodeCharacter(std::span<const
                                       });
 }
 
-core::Result<std::vector<std::uint8_t>> HbinDatabaseCodec::EncodeLexical(const LexicalRecord& r) {
-  return WrapBlock(DbBlockType::LexicalEntry, [&](hbin::ByteWriter& w) {
-    if (!w.WriteStr16(r.word_id) || !w.WriteStr16(r.canonical) || !w.WriteStr16(r.normalized) ||
+core::Result<std::vector<std::uint8_t>> HbinDatabaseCodec::EncodeLexicalV1(const LexicalRecord& r) {
+  return WrapBlockVersioned(DbBlockType::LexicalEntry, hbin::kBlockVersionV1, [&](hbin::ByteWriter& w) {
+    const std::string& canonical = r.canonical.empty() ? r.original_word : r.canonical;
+    const std::string& translit = r.transliteration.empty() ? r.romanized : r.transliteration;
+    if (!w.WriteStr16(r.word_id) || !w.WriteStr16(canonical) || !w.WriteStr16(r.normalized) ||
         !w.WriteStr16(r.language) || !w.WriteStr16(r.script) ||
-        !w.WriteStr16(r.transliteration) || !w.WriteStr16(r.ipa) || !w.WriteStr16(r.pos)) {
+        !w.WriteStr16(translit) || !w.WriteStr16(r.ipa) || !w.WriteStr16(r.pos)) {
       return false;
     }
     w.WriteU16(static_cast<std::uint16_t>(r.senses.size()));
@@ -141,54 +183,193 @@ core::Result<std::vector<std::uint8_t>> HbinDatabaseCodec::EncodeLexical(const L
   });
 }
 
+core::Result<std::vector<std::uint8_t>> HbinDatabaseCodec::EncodeLexical(const LexicalRecord& r) {
+  if (r.schema_version == 1U) {
+    return EncodeLexicalV1(r);
+  }
+  return WrapBlockVersioned(DbBlockType::LexicalEntry, hbin::kBlockVersionV2, [&](hbin::ByteWriter& w) {
+    const std::string& orig = r.original_word.empty() ? r.canonical : r.original_word;
+    const std::string& canon = r.canonical.empty() ? r.original_word : r.canonical;
+    const std::string& roman = r.romanized.empty() ? r.transliteration : r.romanized;
+    const std::string& translit = r.transliteration.empty() ? r.romanized : r.transliteration;
+    if (!w.WriteStr16(r.word_id) || !w.WriteStr16(orig) || !w.WriteStr16(canon) ||
+        !w.WriteStr16(r.normalized) || !w.WriteStr16(r.language) || !w.WriteStr16(r.script) ||
+        !w.WriteStr16(r.native_script) || !w.WriteStr16(roman) || !w.WriteStr16(translit) ||
+        !w.WriteStr16(r.pronunciation) || !w.WriteStr16(r.ipa) || !w.WriteStr16(r.syllables) ||
+        !w.WriteStr16(r.pos) || !w.WriteStr16(r.primary_meaning) ||
+        !WriteVecStr(w, r.additional_meanings) || !w.WriteStr16(r.short_definition) ||
+        !w.WriteStr16(r.detailed_definition)) {
+      return false;
+    }
+    w.WriteU16(static_cast<std::uint16_t>(r.senses.size()));
+    for (const auto& s : r.senses) {
+      if (!w.WriteStr16(s.sense_id) || !w.WriteStr16(s.pos) || !w.WriteStr16(s.definition) ||
+          !w.WriteStr16(s.short_definition) || !w.WriteStr16(s.detailed_definition) ||
+          !w.WriteStr16(s.context_domain) || !w.WriteStr16(s.context_meaning) ||
+          !w.WriteStr16(s.example) || !w.WriteStr16(s.example_translation) ||
+          !WriteVecStr(w, s.synonyms) || !WriteVecStr(w, s.antonyms) ||
+          !WriteVecStr(w, s.collocations)) {
+        return false;
+      }
+    }
+    if (!w.WriteStr16(r.root_word) || !w.WriteStr16(r.prefixes) || !w.WriteStr16(r.suffixes) ||
+        !WriteVecStr(w, r.inflected_forms) || !WriteVecStr(w, r.derived_forms) ||
+        !WriteVecStr(w, r.alternate_forms) || !WriteVecStr(w, r.collocations)) {
+      return false;
+    }
+    w.WriteU32(r.frequency_rank);
+    if (!w.WriteStr16(r.frequency_class) || !w.WriteStr16(r.register_type) ||
+        !w.WriteStr16(r.domain) || !w.WriteStr16(r.dialect_region)) {
+      return false;
+    }
+    w.WriteU8(r.is_slang ? 1U : 0U);
+    if (!w.WriteStr16(r.slang_category) || !WriteVecStr(w, r.related_word_ids) ||
+        !w.WriteStr16(r.source_id) || !w.WriteStr16(r.verification_status)) {
+      return false;
+    }
+    w.WriteU16(r.schema_version == 0U ? hbin::kBlockVersionV2 : r.schema_version);
+    w.WriteU32(FloatToU32(r.confidence));
+    w.WriteU8(r.verified ? 1U : 0U);
+    w.WriteU8(r.is_synthetic ? 1U : 0U);
+    return true;
+  });
+}
+
 core::Result<LexicalRecord> HbinDatabaseCodec::DecodeLexical(std::span<const std::uint8_t> blk) {
-  return UnwrapBlock<LexicalRecord>(blk, DbBlockType::LexicalEntry,
-                                    [](hbin::ByteReader& r, LexicalRecord& out) {
-                                      if (!r.ReadStr16(out.word_id) || !r.ReadStr16(out.canonical) ||
-                                          !r.ReadStr16(out.normalized) ||
-                                          !r.ReadStr16(out.language) || !r.ReadStr16(out.script) ||
-                                          !r.ReadStr16(out.transliteration) ||
-                                          !r.ReadStr16(out.ipa) || !r.ReadStr16(out.pos)) {
-                                        return false;
-                                      }
-                                      std::uint16_t n_senses = 0;
-                                      if (!r.ReadU16(n_senses)) return false;
-                                      out.senses.reserve(n_senses);
-                                      for (std::uint16_t i = 0; i < n_senses; ++i) {
-                                        LexicalSense s{};
-                                        if (!r.ReadStr16(s.sense_id) ||
-                                            !r.ReadStr16(s.definition) ||
-                                            !r.ReadStr16(s.context_domain) ||
-                                            !r.ReadStr16(s.example) ||
-                                            !ReadVecStr(r, s.synonyms) ||
-                                            !ReadVecStr(r, s.antonyms)) {
-                                          return false;
-                                        }
-                                        out.senses.push_back(std::move(s));
-                                      }
-                                      if (!r.ReadStr16(out.root_word) ||
-                                          !r.ReadStr16(out.prefixes) ||
-                                          !r.ReadStr16(out.suffixes) ||
-                                          !ReadVecStr(r, out.inflected_forms) ||
-                                          !ReadVecStr(r, out.derived_forms)) {
-                                        return false;
-                                      }
-                                      std::uint32_t conf_bits = 0;
-                                      std::uint8_t ver = 0, syn = 0;
-                                      if (!r.ReadU32(out.frequency_rank) ||
-                                          !r.ReadStr16(out.register_type) ||
-                                          !r.ReadStr16(out.domain) ||
-                                          !ReadVecStr(r, out.related_word_ids) ||
-                                          !r.ReadStr16(out.source_id) ||
-                                          !r.ReadU32(conf_bits) || !r.ReadU8(ver) ||
-                                          !r.ReadU8(syn)) {
-                                        return false;
-                                      }
-                                      out.confidence = U32ToFloat(conf_bits);
-                                      out.verified = (ver != 0U);
-                                      out.is_synthetic = (syn != 0U);
-                                      return true;
-                                    });
+  return UnwrapBlockVersioned<LexicalRecord>(
+      blk, DbBlockType::LexicalEntry,
+      [](hbin::ByteReader& r, std::uint16_t ver_num, LexicalRecord& out) {
+        if (ver_num == hbin::kBlockVersionV1) {
+          if (!r.ReadStr16(out.word_id) || !r.ReadStr16(out.canonical) ||
+              !r.ReadStr16(out.normalized) || !r.ReadStr16(out.language) ||
+              !r.ReadStr16(out.script) || !r.ReadStr16(out.transliteration) ||
+              !r.ReadStr16(out.ipa) || !r.ReadStr16(out.pos)) {
+            return false;
+          }
+          std::uint16_t n_senses = 0;
+          if (!r.ReadU16(n_senses)) return false;
+          out.senses.reserve(n_senses);
+          for (std::uint16_t i = 0; i < n_senses; ++i) {
+            LexicalSense s{};
+            if (!r.ReadStr16(s.sense_id) || !r.ReadStr16(s.definition) ||
+                !r.ReadStr16(s.context_domain) || !r.ReadStr16(s.example) ||
+                !ReadVecStr(r, s.synonyms) || !ReadVecStr(r, s.antonyms)) {
+              return false;
+            }
+            s.short_definition = s.definition;
+            s.context_meaning = s.definition;
+            out.senses.push_back(std::move(s));
+          }
+          if (!r.ReadStr16(out.root_word) || !r.ReadStr16(out.prefixes) ||
+              !r.ReadStr16(out.suffixes) || !ReadVecStr(r, out.inflected_forms) ||
+              !ReadVecStr(r, out.derived_forms)) {
+            return false;
+          }
+          std::uint32_t conf_bits = 0;
+          std::uint8_t ver = 0, syn = 0;
+          if (!r.ReadU32(out.frequency_rank) || !r.ReadStr16(out.register_type) ||
+              !r.ReadStr16(out.domain) || !ReadVecStr(r, out.related_word_ids) ||
+              !r.ReadStr16(out.source_id) || !r.ReadU32(conf_bits) || !r.ReadU8(ver) ||
+              !r.ReadU8(syn)) {
+            return false;
+          }
+          out.confidence = U32ToFloat(conf_bits);
+          out.verified = (ver != 0U);
+          out.is_synthetic = (syn != 0U);
+          out.schema_version = 1U;
+          out.original_word = out.canonical;
+          out.romanized = out.transliteration;
+          if (out.script == "Devanagari") {
+            out.native_script = out.canonical;
+          } else if (out.language == "en") {
+            out.native_script = out.canonical;
+          }
+          if (!out.senses.empty()) {
+            out.primary_meaning = out.senses.front().definition;
+            out.short_definition = out.senses.front().definition;
+            for (std::size_t i = 1; i < out.senses.size(); ++i) {
+              out.additional_meanings.push_back(out.senses[i].definition);
+            }
+          }
+          out.frequency_class = DeriveFrequencyClass(out.frequency_rank);
+          out.is_slang = (out.domain == "slang" || out.register_type == "slang");
+          out.verification_status = out.is_synthetic ? "synthetic_verified"
+                                  : (out.verified ? "verified" : "unverified");
+          return true;
+        }
+
+        if (ver_num == hbin::kBlockVersionV2) {
+          if (!r.ReadStr16(out.word_id) || !r.ReadStr16(out.original_word) ||
+              !r.ReadStr16(out.canonical) || !r.ReadStr16(out.normalized) ||
+              !r.ReadStr16(out.language) || !r.ReadStr16(out.script) ||
+              !r.ReadStr16(out.native_script) || !r.ReadStr16(out.romanized) ||
+              !r.ReadStr16(out.transliteration) || !r.ReadStr16(out.pronunciation) ||
+              !r.ReadStr16(out.ipa) || !r.ReadStr16(out.syllables) ||
+              !r.ReadStr16(out.pos) || !r.ReadStr16(out.primary_meaning) ||
+              !ReadVecStr(r, out.additional_meanings) || !r.ReadStr16(out.short_definition) ||
+              !r.ReadStr16(out.detailed_definition)) {
+            return false;
+          }
+          std::uint16_t n_senses = 0;
+          if (!r.ReadU16(n_senses)) return false;
+          out.senses.reserve(n_senses);
+          for (std::uint16_t i = 0; i < n_senses; ++i) {
+            LexicalSense s{};
+            if (!r.ReadStr16(s.sense_id) || !r.ReadStr16(s.pos) ||
+                !r.ReadStr16(s.definition) || !r.ReadStr16(s.short_definition) ||
+                !r.ReadStr16(s.detailed_definition) || !r.ReadStr16(s.context_domain) ||
+                !r.ReadStr16(s.context_meaning) || !r.ReadStr16(s.example) ||
+                !r.ReadStr16(s.example_translation) || !ReadVecStr(r, s.synonyms) ||
+                !ReadVecStr(r, s.antonyms) || !ReadVecStr(r, s.collocations)) {
+              return false;
+            }
+            out.senses.push_back(std::move(s));
+          }
+          if (!r.ReadStr16(out.root_word) || !r.ReadStr16(out.prefixes) ||
+              !r.ReadStr16(out.suffixes) || !ReadVecStr(r, out.inflected_forms) ||
+              !ReadVecStr(r, out.derived_forms) || !ReadVecStr(r, out.alternate_forms) ||
+              !ReadVecStr(r, out.collocations)) {
+            return false;
+          }
+          std::uint8_t slang_flag = 0, ver = 0, syn = 0;
+          std::uint32_t conf_bits = 0;
+          if (!r.ReadU32(out.frequency_rank) || !r.ReadStr16(out.frequency_class) ||
+              !r.ReadStr16(out.register_type) || !r.ReadStr16(out.domain) ||
+              !r.ReadStr16(out.dialect_region) || !r.ReadU8(slang_flag) ||
+              !r.ReadStr16(out.slang_category) || !ReadVecStr(r, out.related_word_ids) ||
+              !r.ReadStr16(out.source_id) || !r.ReadStr16(out.verification_status) ||
+              !r.ReadU16(out.schema_version) || !r.ReadU32(conf_bits) ||
+              !r.ReadU8(ver) || !r.ReadU8(syn)) {
+            return false;
+          }
+          out.is_slang = (slang_flag != 0U);
+          out.confidence = U32ToFloat(conf_bits);
+          out.verified = (ver != 0U);
+          out.is_synthetic = (syn != 0U);
+          return true;
+        }
+        return false;
+      });
+}
+
+core::Result<std::vector<std::uint8_t>> HbinDatabaseCodec::EncodeVocabLookupEntry(
+    const VocabLookupEntry& e) {
+  return WrapBlock(DbBlockType::VocabLookupEntry, [&](hbin::ByteWriter& w) {
+    if (!w.WriteStr16(e.lookup_key) || !w.WriteStr16(e.match_kind) ||
+        !w.WriteStr16(e.language) || !WriteVecStr(w, e.word_ids)) {
+      return false;
+    }
+    return true;
+  });
+}
+
+core::Result<VocabLookupEntry> HbinDatabaseCodec::DecodeVocabLookupEntry(
+    std::span<const std::uint8_t> blk) {
+  return UnwrapBlock<VocabLookupEntry>(
+      blk, DbBlockType::VocabLookupEntry, [](hbin::ByteReader& r, VocabLookupEntry& out) {
+        return r.ReadStr16(out.lookup_key) && r.ReadStr16(out.match_kind) &&
+               r.ReadStr16(out.language) && ReadVecStr(r, out.word_ids);
+      });
 }
 
 core::Result<std::vector<std::uint8_t>> HbinDatabaseCodec::EncodeMorphology(const MorphologyRecord& r) {
