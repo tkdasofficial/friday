@@ -411,6 +411,178 @@ core::Result<WrittenFileMeta> BuildMorphologyLookupIndexMeta(
   return core::Result<WrittenFileMeta>::Ok(std::move(meta));
 }
 
+void AppendGrammarFileQueue(const std::vector<database::GrammarRecord>& grammar,
+                            std::vector<WrittenFileMeta>& file_queue) {
+  const std::vector<std::pair<std::string, std::string>> files = {
+      {"GRAMMAR/parts_of_speech.hbin", "parts_of_speech"},
+      {"GRAMMAR/nouns.hbin", "nouns"},
+      {"GRAMMAR/pronouns.hbin", "pronouns"},
+      {"GRAMMAR/verbs.hbin", "verbs"},
+      {"GRAMMAR/adjectives.hbin", "adjectives"},
+      {"GRAMMAR/adverbs.hbin", "adverbs"},
+      {"GRAMMAR/prepositions.hbin", "prepositions"},
+      {"GRAMMAR/postpositions.hbin", "postpositions"},
+      {"GRAMMAR/conjunctions.hbin", "conjunctions"},
+      {"GRAMMAR/determiners.hbin", "determiners"},
+      {"GRAMMAR/auxiliaries.hbin", "auxiliaries"},
+      {"GRAMMAR/tenses.hbin", "tenses"},
+      {"GRAMMAR/aspects.hbin", "aspects"},
+      {"GRAMMAR/moods.hbin", "moods"},
+      {"GRAMMAR/grammatical_agreement.hbin", "grammatical_agreement"},
+      {"GRAMMAR/sentence_structure.hbin", "sentence_structure"},
+      {"GRAMMAR/punctuation.hbin", "punctuation"},
+      {"GRAMMAR/grammar_exceptions.hbin", "grammar_exceptions"},
+  };
+  std::unordered_set<std::string> canonical_cats;
+  for (const auto& [rel, cat] : files) {
+    canonical_cats.insert(cat);
+    WrittenFileMeta m{rel, "GRAMMAR", DbFileType::DbGrammar, {}, {}};
+    for (const auto& r : grammar) {
+      if (r.category == cat) {
+        auto enc = HbinDatabaseCodec::EncodeGrammar(r);
+        if (enc.ok()) {
+          m.blocks.push_back(std::move(enc.value));
+          m.idx_specs.push_back({r.grammar_id, "GRAMMAR", r.category, r.language,
+                                 static_cast<std::uint16_t>(DbBlockType::GrammarRuleEntry),
+                                 true});
+        }
+      }
+    }
+    if (!m.blocks.empty()) file_queue.push_back(std::move(m));
+  }
+
+  // Fallback shard for any non-canonical custom grammar categories so zero records are dropped
+  WrittenFileMeta ext{"GRAMMAR/extended_grammar.hbin", "GRAMMAR", DbFileType::DbGrammar, {}, {}};
+  for (const auto& r : grammar) {
+    if (canonical_cats.find(r.category) == canonical_cats.end()) {
+      auto enc = HbinDatabaseCodec::EncodeGrammar(r);
+      if (enc.ok()) {
+        ext.blocks.push_back(std::move(enc.value));
+        ext.idx_specs.push_back({r.grammar_id, "GRAMMAR", r.category, r.language,
+                                 static_cast<std::uint16_t>(DbBlockType::GrammarRuleEntry),
+                                 true});
+      }
+    }
+  }
+  if (!ext.blocks.empty()) file_queue.push_back(std::move(ext));
+}
+
+void AppendSentencePatternFileQueue(
+    const std::vector<database::SentencePatternRecord>& patterns,
+    std::vector<WrittenFileMeta>& file_queue) {
+  auto add_sent = [&](const std::string& rel, auto pred, bool primary_idx) {
+    WrittenFileMeta m{rel, "SENTENCE", DbFileType::DbSentence, {}, {}};
+    for (const auto& r : patterns) {
+      if (pred(r)) {
+        auto enc = HbinDatabaseCodec::EncodeSentencePattern(r);
+        if (enc.ok()) {
+          m.blocks.push_back(std::move(enc.value));
+          m.idx_specs.push_back({r.pattern_id, "SENTENCE", r.sentence_type, r.language,
+                                 static_cast<std::uint16_t>(DbBlockType::SentencePatternEntry),
+                                 primary_idx});
+        }
+      }
+    }
+    if (!m.blocks.empty()) file_queue.push_back(std::move(m));
+  };
+  add_sent("SENTENCE/sentence_patterns.hbin", [](const auto&) { return true; }, true);
+  add_sent("SENTENCE/sentence_types.hbin", [](const auto&) { return true; }, false);
+  add_sent("SENTENCE/question_patterns.hbin", [](const auto& r) { return r.sentence_type == "question"; }, false);
+  add_sent("SENTENCE/statement_patterns.hbin", [](const auto& r) { return r.sentence_type == "statement"; }, false);
+  add_sent("SENTENCE/command_patterns.hbin", [](const auto& r) { return r.sentence_type == "command"; }, false);
+  add_sent("SENTENCE/negative_patterns.hbin", [](const auto& r) { return r.sentence_type == "negative"; }, false);
+  add_sent("SENTENCE/conditional_patterns.hbin", [](const auto& r) { return r.sentence_type == "conditional"; }, false);
+  add_sent("SENTENCE/complex_sentences.hbin", [](const auto& r) { return r.sentence_type == "complex"; }, false);
+  add_sent("SENTENCE/sentence_transformation.hbin", [](const auto& r) { return r.sentence_type == "negative" || r.sentence_type == "question"; }, false);
+  add_sent("SENTENCE/sentence_validation.hbin", [](const auto& r) { return !r.word_order.empty(); }, false);
+}
+
+core::Result<WrittenFileMeta> BuildGrammarLookupIndexMeta(
+    const std::vector<database::GrammarRecord>& grammar,
+    const std::vector<database::SentencePatternRecord>& patterns,
+    std::uint32_t& out_key_count) {
+  struct Bucket {
+    std::string lookup_key;
+    std::string match_kind;
+    std::string language;
+    std::vector<std::string> record_ids;
+  };
+  std::unordered_map<std::string, Bucket> buckets;
+  buckets.reserve((grammar.size() + patterns.size()) * 6U);
+
+  auto add_key = [&](const std::string& raw_key, const std::string& kind,
+                     const std::string& lang, const std::string& rec_id) {
+    if (raw_key.empty() || rec_id.empty()) return;
+    const std::string lowered = tokenizer::UnicodeProcessor::ToLowerAscii(
+        tokenizer::UnicodeProcessor::Normalize(raw_key).normalized_text);
+    if (lowered.empty()) return;
+    const std::string bkey = kind + "\x1F" + lowered;
+    auto& b = buckets[bkey];
+    if (b.lookup_key.empty()) {
+      b.lookup_key = lowered;
+      b.match_kind = kind;
+      b.language = lang;
+    }
+    if (std::find(b.record_ids.begin(), b.record_ids.end(), rec_id) == b.record_ids.end()) {
+      b.record_ids.push_back(rec_id);
+    }
+  };
+
+  for (const auto& g : grammar) {
+    add_key(g.category, "category", g.language, g.grammar_id);
+    add_key(g.subcategory, "subcategory", g.language, g.grammar_id);
+    for (const auto& pos : g.applicable_pos) {
+      add_key(pos, "pos", g.language, g.grammar_id);
+    }
+    for (const auto& feat : g.required_features) {
+      add_key(feat, "pattern_token", g.language, g.grammar_id);
+    }
+    for (const auto& wid : g.vocabulary_dependencies) {
+      add_key(wid, "pattern_token", g.language, g.grammar_id);
+    }
+    for (const auto& mid : g.morphology_dependencies) {
+      add_key(mid, "pattern_token", g.language, g.grammar_id);
+    }
+    for (const auto& sp : tokenizer::UnicodeProcessor::SegmentWords(g.structure_pattern)) {
+      if (!sp.is_punctuation && sp.text.size() >= 2U) {
+        add_key(sp.text, "pattern_token", g.language, g.grammar_id);
+      }
+    }
+    for (const auto& sp : tokenizer::UnicodeProcessor::SegmentWords(g.title)) {
+      if (!sp.is_punctuation && sp.text.size() >= 3U) {
+        add_key(sp.text, "pattern_token", g.language, g.grammar_id);
+      }
+    }
+  }
+
+  for (const auto& p : patterns) {
+    add_key(p.sentence_type, "sentence_type", p.language, p.pattern_id);
+    add_key(p.word_order, "word_order", p.language, p.pattern_id);
+  }
+
+  WrittenFileMeta meta{"INDEX/grammar_lookup_index.hbin", "INDEX", DbFileType::DbIndex, {}, {}};
+  std::vector<std::string> keys;
+  keys.reserve(buckets.size());
+  for (const auto& [k, _] : buckets) keys.push_back(k);
+  std::sort(keys.begin(), keys.end());
+
+  for (const auto& k : keys) {
+    const auto& b = buckets[k];
+    database::GrammarLookupEntry entry{};
+    entry.lookup_key = b.lookup_key;
+    entry.match_kind = b.match_kind;
+    entry.language = b.language;
+    entry.record_ids = b.record_ids;
+    auto enc = HbinDatabaseCodec::EncodeGrammarLookupEntry(entry);
+    if (!enc.ok()) {
+      return core::Result<WrittenFileMeta>::Error(enc.status.code, enc.status.message);
+    }
+    meta.blocks.push_back(std::move(enc.value));
+  }
+  out_key_count = static_cast<std::uint32_t>(meta.blocks.size());
+  return core::Result<WrittenFileMeta>::Ok(std::move(meta));
+}
+
 }  // namespace
 
 core::Result<PipelineReport> DatasetPipeline::RunFullPipeline(
@@ -444,6 +616,22 @@ core::Result<PipelineReport> DatasetPipeline::RunFullPipeline(
   report.duplicates_removed += morph_report.duplicates_removed;
   report.rejected_morphology_details = morph_report.rejected_records;
 
+  const auto grammar_report = DatasetValidator::ValidateAndCleanGrammar(
+      bundle.grammar, bundle.vocabulary, bundle.morphology, bundle.provenance);
+  report.rejected_records += grammar_report.rejected;
+  report.duplicates_removed += grammar_report.duplicates_removed;
+  report.rejected_grammar_details.insert(report.rejected_grammar_details.end(),
+                                         grammar_report.rejected_records.begin(),
+                                         grammar_report.rejected_records.end());
+
+  const auto pattern_report = DatasetValidator::ValidateAndCleanSentencePatterns(
+      bundle.sentence_patterns, bundle.grammar, bundle.provenance);
+  report.rejected_records += pattern_report.rejected;
+  report.duplicates_removed += pattern_report.duplicates_removed;
+  report.rejected_grammar_details.insert(report.rejected_grammar_details.end(),
+                                         pattern_report.rejected_records.begin(),
+                                         pattern_report.rejected_records.end());
+
   if (auto st = DatasetValidator::ValidateProvenance(bundle); !st.ok()) {
     return core::Result<PipelineReport>::Error(st.code, st.message);
   }
@@ -476,6 +664,12 @@ core::Result<PipelineReport> DatasetPipeline::RunFullPipeline(
     else if (m.language == "hinglish") ++report.morphology_hinglish;
     if (m.is_irregular) ++report.morphology_irregulars;
   }
+  for (const auto& g : bundle.grammar) {
+    if (g.language == "en") ++report.grammar_english;
+    else if (g.language == "hi") ++report.grammar_hindi;
+    else if (g.language == "hinglish") ++report.grammar_hinglish;
+  }
+  report.sentence_patterns_total = static_cast<std::uint32_t>(bundle.sentence_patterns.size());
 
   // Stage 6 & 7: Language Identification & Annotation check
   for (auto& s : bundle.corpus_samples) {
@@ -628,43 +822,7 @@ core::Result<PipelineReport> DatasetPipeline::RunFullPipeline(
   AppendMorphologyFileQueue(bundle.morphology, file_queue);
 
   // --- GRAMMAR/ ---
-  {
-    const std::vector<std::pair<std::string, std::string>> files = {
-        {"GRAMMAR/parts_of_speech.hbin", "parts_of_speech"},
-        {"GRAMMAR/nouns.hbin", "nouns"},
-        {"GRAMMAR/pronouns.hbin", "pronouns"},
-        {"GRAMMAR/verbs.hbin", "verbs"},
-        {"GRAMMAR/adjectives.hbin", "adjectives"},
-        {"GRAMMAR/adverbs.hbin", "adverbs"},
-        {"GRAMMAR/prepositions.hbin", "prepositions"},
-        {"GRAMMAR/postpositions.hbin", "postpositions"},
-        {"GRAMMAR/conjunctions.hbin", "conjunctions"},
-        {"GRAMMAR/determiners.hbin", "determiners"},
-        {"GRAMMAR/auxiliaries.hbin", "auxiliaries"},
-        {"GRAMMAR/tenses.hbin", "tenses"},
-        {"GRAMMAR/aspects.hbin", "aspects"},
-        {"GRAMMAR/moods.hbin", "moods"},
-        {"GRAMMAR/grammatical_agreement.hbin", "grammatical_agreement"},
-        {"GRAMMAR/sentence_structure.hbin", "sentence_structure"},
-        {"GRAMMAR/punctuation.hbin", "punctuation"},
-        {"GRAMMAR/grammar_exceptions.hbin", "grammar_exceptions"},
-    };
-    for (const auto& [rel, cat] : files) {
-      WrittenFileMeta m{rel, "GRAMMAR", DbFileType::DbGrammar, {}, {}};
-      for (const auto& r : bundle.grammar) {
-        if (r.category == cat) {
-          auto enc = HbinDatabaseCodec::EncodeGrammar(r);
-          if (enc.ok()) {
-            m.blocks.push_back(std::move(enc.value));
-            m.idx_specs.push_back({r.grammar_id, "GRAMMAR", r.category, r.language,
-                                   static_cast<std::uint16_t>(DbBlockType::GrammarRuleEntry),
-                                   true});
-          }
-        }
-      }
-      if (!m.blocks.empty()) file_queue.push_back(std::move(m));
-    }
-  }
+  AppendGrammarFileQueue(bundle.grammar, file_queue);
 
   // --- SEMANTICS/ ---
   {
@@ -701,33 +859,7 @@ core::Result<PipelineReport> DatasetPipeline::RunFullPipeline(
   }
 
   // --- SENTENCE/ ---
-  {
-    auto add_sent = [&](const std::string& rel, auto pred, bool primary_idx) {
-      WrittenFileMeta m{rel, "SENTENCE", DbFileType::DbSentence, {}, {}};
-      for (const auto& r : bundle.sentence_patterns) {
-        if (pred(r)) {
-          auto enc = HbinDatabaseCodec::EncodeSentencePattern(r);
-          if (enc.ok()) {
-            m.blocks.push_back(std::move(enc.value));
-            m.idx_specs.push_back({r.pattern_id, "SENTENCE", r.sentence_type, r.language,
-                                   static_cast<std::uint16_t>(DbBlockType::SentencePatternEntry),
-                                   primary_idx});
-          }
-        }
-      }
-      if (!m.blocks.empty()) file_queue.push_back(std::move(m));
-    };
-    add_sent("SENTENCE/sentence_patterns.hbin", [](const auto&) { return true; }, true);
-    add_sent("SENTENCE/sentence_types.hbin", [](const auto&) { return true; }, false);
-    add_sent("SENTENCE/question_patterns.hbin", [](const auto& r) { return r.sentence_type == "question"; }, false);
-    add_sent("SENTENCE/statement_patterns.hbin", [](const auto& r) { return r.sentence_type == "statement"; }, false);
-    add_sent("SENTENCE/command_patterns.hbin", [](const auto& r) { return r.sentence_type == "command"; }, false);
-    add_sent("SENTENCE/negative_patterns.hbin", [](const auto& r) { return r.sentence_type == "negative"; }, false);
-    add_sent("SENTENCE/conditional_patterns.hbin", [](const auto& r) { return r.sentence_type == "conditional"; }, false);
-    add_sent("SENTENCE/complex_sentences.hbin", [](const auto& r) { return r.sentence_type == "complex"; }, false);
-    add_sent("SENTENCE/sentence_transformation.hbin", [](const auto& r) { return r.sentence_type == "negative" || r.sentence_type == "question"; }, false);
-    add_sent("SENTENCE/sentence_validation.hbin", [](const auto& r) { return !r.word_order.empty(); }, false);
-  }
+  AppendSentencePatternFileQueue(bundle.sentence_patterns, file_queue);
 
   // --- INTENT/ ---
   {
@@ -1056,6 +1188,19 @@ core::Result<PipelineReport> DatasetPipeline::RunFullPipeline(
                                                  morph_lookup_meta.status.message);
     }
     if (auto st = ComputeIntegrityAndWrite(output_conversational_root, morph_lookup_meta.value,
+                                           manifests, integrities, all_indices,
+                                           report.hbin_files_written);
+        !st.ok()) {
+      return core::Result<PipelineReport>::Error(st.code, st.message);
+    }
+
+    auto grammar_lookup_meta = BuildGrammarLookupIndexMeta(
+        bundle.grammar, bundle.sentence_patterns, report.grammar_lookup_keys);
+    if (!grammar_lookup_meta.ok()) {
+      return core::Result<PipelineReport>::Error(grammar_lookup_meta.status.code,
+                                                 grammar_lookup_meta.status.message);
+    }
+    if (auto st = ComputeIntegrityAndWrite(output_conversational_root, grammar_lookup_meta.value,
                                            manifests, integrities, all_indices,
                                            report.hbin_files_written);
         !st.ok()) {
@@ -1792,6 +1937,413 @@ core::Result<MorphologyValidationReport> DatasetPipeline::ImportMorphologyBatch(
         parsed.status.code, parsed.status.message);
   }
   return IncrementalImportMorphology(source_root, conversational_root, parsed.value, tx_id);
+}
+
+core::Result<GrammarValidationReport> DatasetPipeline::IncrementalImportGrammar(
+    const std::filesystem::path& source_root,
+    const std::filesystem::path& conversational_root,
+    const std::vector<database::GrammarRecord>& new_rules,
+    const std::vector<database::SentencePatternRecord>& new_patterns,
+    const std::string& tx_id) {
+  if (!std::filesystem::exists(conversational_root / "CORE" / "database_integrity.hbin")) {
+    return core::Result<GrammarValidationReport>::Error(
+        core::ErrorCode::NotFound, "Existing conversational database not initialized");
+  }
+
+  std::vector<database::ProvenanceRecord> provenance;
+  {
+    auto prov_blks = database::HbinDatabaseReader::ReadAllBlocks(
+        conversational_root / "TRAINING_DATA" / "DATASET_PROVENANCE.hbin");
+    if (prov_blks.ok()) {
+      for (const auto& b : prov_blks.value) {
+        auto dec = HbinDatabaseCodec::DecodeProvenance(b);
+        if (dec.ok()) provenance.push_back(std::move(dec.value));
+      }
+    }
+    if (provenance.empty() && !source_root.empty()) {
+      auto src_imp = DatasetImporter::ImportSourceDirectory(source_root);
+      if (src_imp.ok()) provenance = std::move(src_imp.value.provenance);
+    }
+  }
+
+  // Load existing vocabulary & morphology for foreign-key validation
+  std::error_code ec;
+  std::vector<database::LexicalRecord> vocabulary;
+  for (const char* lang_file :
+       {"english_words.hbin", "hindi_words.hbin", "hinglish_words.hbin"}) {
+    const auto fpath = conversational_root / "VOCABULARY" / lang_file;
+    if (!std::filesystem::exists(fpath, ec)) continue;
+    auto blocks = database::HbinDatabaseReader::ReadAllBlocks(fpath, 32U * 1024U * 1024U);
+    if (blocks.ok()) {
+      for (const auto& blk : blocks.value) {
+        auto dec = HbinDatabaseCodec::DecodeLexical(blk);
+        if (dec.ok()) vocabulary.push_back(std::move(dec.value));
+      }
+    }
+  }
+
+  std::vector<database::MorphologyRecord> morphology;
+  for (const char* morph_file : {
+           "roots.hbin", "prefixes.hbin", "suffixes.hbin", "inflections.hbin",
+           "derivations.hbin", "compounds.hbin", "word_formation.hbin",
+           "conjugations.hbin", "declensions.hbin"}) {
+    const auto fpath = conversational_root / "MORPHOLOGY" / morph_file;
+    if (!std::filesystem::exists(fpath, ec)) continue;
+    auto blocks = database::HbinDatabaseReader::ReadAllBlocks(fpath, 32U * 1024U * 1024U);
+    if (blocks.ok()) {
+      for (const auto& blk : blocks.value) {
+        auto dec = HbinDatabaseCodec::DecodeMorphology(blk);
+        if (dec.ok()) morphology.push_back(std::move(dec.value));
+      }
+    }
+  }
+
+  // Begin WAL transaction & snapshot backup BEFORE any mutations
+  database::TransactionManager tx(conversational_root / "TRANSACTIONS" / "database.wal");
+  if (auto st = tx.Begin(tx_id, "GRAMMAR"); !st.ok()) {
+    return core::Result<GrammarValidationReport>::Error(st.code, st.message);
+  }
+
+  const auto backup_dir = conversational_root / "BACKUP" / ("snapshot_" + tx_id);
+  std::filesystem::remove_all(backup_dir, ec);
+  std::filesystem::create_directories(backup_dir, ec);
+  for (const char* sub : {"GRAMMAR", "SENTENCE", "INDEX", "CORE", "SYSTEM"}) {
+    if (std::filesystem::exists(conversational_root / sub, ec)) {
+      std::filesystem::copy(conversational_root / sub, backup_dir / sub,
+                            std::filesystem::copy_options::recursive |
+                                std::filesystem::copy_options::overwrite_existing,
+                            ec);
+      if (ec) {
+        (void)tx.Rollback(tx_id);
+        return core::Result<GrammarValidationReport>::Error(
+            core::ErrorCode::IoError, "Failed to create grammar backup snapshot");
+      }
+    }
+  }
+
+  auto restore_backup = [&]() {
+    std::error_code rec_ec;
+    for (const char* sub : {"GRAMMAR", "SENTENCE", "INDEX", "CORE", "SYSTEM"}) {
+      if (std::filesystem::exists(backup_dir / sub, rec_ec)) {
+        std::filesystem::remove_all(conversational_root / sub, rec_ec);
+        std::filesystem::copy(backup_dir / sub, conversational_root / sub,
+                              std::filesystem::copy_options::recursive |
+                                  std::filesystem::copy_options::overwrite_existing,
+                              rec_ec);
+      }
+    }
+    (void)tx.Rollback(tx_id);
+  };
+
+  // Validate incoming rules & patterns independently first
+  auto rule_batch = new_rules;
+  auto pat_batch = new_patterns;
+  GrammarValidationReport batch_report{};
+  if (!rule_batch.empty()) {
+    batch_report = DatasetValidator::ValidateAndCleanGrammar(
+        rule_batch, vocabulary, morphology, provenance);
+  }
+  if (!pat_batch.empty()) {
+    // Pass combined existing+new rules or rule_batch for checking related_grammar_ids later;
+    // first check fields/utf8/schema/provenance on pat_batch
+  }
+  if (rule_batch.empty() && pat_batch.empty()) {
+    restore_backup();
+    return core::Result<GrammarValidationReport>::Error(
+        core::ErrorCode::InvalidArgument,
+        "Incremental grammar batch rejected: zero valid records");
+  }
+
+  // Load existing GRAMMAR/*.hbin rules
+  std::vector<database::GrammarRecord> combined_rules;
+  for (const auto& entry :
+       std::filesystem::directory_iterator(conversational_root / "GRAMMAR", ec)) {
+    if (entry.path().extension() != ".hbin") continue;
+    auto blocks = database::HbinDatabaseReader::ReadAllBlocks(entry.path(), 32U * 1024U * 1024U);
+    if (!blocks.ok()) {
+      restore_backup();
+      return core::Result<GrammarValidationReport>::Error(blocks.status.code,
+                                                          blocks.status.message);
+    }
+    for (const auto& blk : blocks.value) {
+      auto dec = HbinDatabaseCodec::DecodeGrammar(blk);
+      if (!dec.ok()) {
+        restore_backup();
+        return core::Result<GrammarValidationReport>::Error(dec.status.code, dec.status.message);
+      }
+      combined_rules.push_back(std::move(dec.value));
+    }
+  }
+  const std::size_t existing_rule_count = combined_rules.size();
+  for (auto& r : rule_batch) combined_rules.push_back(std::move(r));
+  auto merged_rule_report = DatasetValidator::ValidateAndCleanGrammar(
+      combined_rules, vocabulary, morphology, provenance);
+  batch_report.duplicates_removed += merged_rule_report.duplicates_removed;
+  batch_report.conflicting_rules += merged_rule_report.conflicting_rules;
+  batch_report.broken_references += merged_rule_report.broken_references;
+  batch_report.circular_references += merged_rule_report.circular_references;
+
+  // Load existing SENTENCE/sentence_patterns.hbin
+  std::vector<database::SentencePatternRecord> combined_patterns;
+  {
+    const auto sp_path = conversational_root / "SENTENCE" / "sentence_patterns.hbin";
+    if (std::filesystem::exists(sp_path, ec)) {
+      auto blocks = database::HbinDatabaseReader::ReadAllBlocks(sp_path, 32U * 1024U * 1024U);
+      if (!blocks.ok()) {
+        restore_backup();
+        return core::Result<GrammarValidationReport>::Error(blocks.status.code,
+                                                            blocks.status.message);
+      }
+      for (const auto& blk : blocks.value) {
+        auto dec = HbinDatabaseCodec::DecodeSentencePattern(blk);
+        if (!dec.ok()) {
+          restore_backup();
+          return core::Result<GrammarValidationReport>::Error(dec.status.code,
+                                                              dec.status.message);
+        }
+        combined_patterns.push_back(std::move(dec.value));
+      }
+    }
+  }
+  const std::size_t existing_pat_count = combined_patterns.size();
+  if (!pat_batch.empty()) {
+    auto pat_report = DatasetValidator::ValidateAndCleanSentencePatterns(
+        pat_batch, combined_rules, provenance);
+    batch_report.total_input += pat_report.total_input;
+    batch_report.rejected += pat_report.rejected;
+    batch_report.duplicates_removed += pat_report.duplicates_removed;
+    batch_report.broken_references += pat_report.broken_references;
+    batch_report.rejected_records.insert(batch_report.rejected_records.end(),
+                                         pat_report.rejected_records.begin(),
+                                         pat_report.rejected_records.end());
+    if (pat_batch.empty() && new_rules.empty()) {
+      restore_backup();
+      return core::Result<GrammarValidationReport>::Error(
+          core::ErrorCode::InvalidArgument,
+          "Incremental sentence pattern batch rejected: zero valid patterns");
+    }
+    for (auto& p : pat_batch) combined_patterns.push_back(std::move(p));
+    auto merged_pat_report = DatasetValidator::ValidateAndCleanSentencePatterns(
+        combined_patterns, combined_rules, provenance);
+    batch_report.duplicates_removed += merged_pat_report.duplicates_removed;
+  }
+
+  // Load preserved indices, manifests, and integrities for untouched domains
+  const bool rebuild_sentence = !pat_batch.empty();
+  std::vector<DbIndexEntry> preserved_indices;
+  {
+    auto idx_blks = database::HbinDatabaseReader::ReadAllBlocks(
+        conversational_root / "INDEX" / "global_word_index.hbin", 32U * 1024U * 1024U);
+    if (!idx_blks.ok()) {
+      restore_backup();
+      return core::Result<GrammarValidationReport>::Error(idx_blks.status.code,
+                                                          idx_blks.status.message);
+    }
+    for (const auto& blk : idx_blks.value) {
+      auto dec = HbinDatabaseCodec::DecodeIndexEntry(blk);
+      if (dec.ok() && dec.value.domain != "GRAMMAR" &&
+          (!rebuild_sentence || dec.value.domain != "SENTENCE")) {
+        preserved_indices.push_back(std::move(dec.value));
+      }
+    }
+  }
+
+  auto is_rebuilt_rel = [&](const std::string& rel) {
+    return rel.rfind("GRAMMAR/", 0) == 0 ||
+           (rebuild_sentence && rel.rfind("SENTENCE/", 0) == 0) ||
+           rel == "INDEX/global_word_index.hbin" ||
+           rel == "INDEX/grammar_index.hbin" ||
+           rel == "INDEX/grammar_lookup_index.hbin" ||
+           rel == "SYSTEM/schema_version.hbin" ||
+           rel == "SYSTEM/migration_registry.hbin" ||
+           rel == "SYSTEM/database_health.hbin" ||
+           rel == "SYSTEM/integrity_registry.hbin" ||
+           rel == "CORE/database_version.hbin" ||
+           rel == "CORE/database_schema.hbin" ||
+           rel == "CORE/database_manifest.hbin" ||
+           rel == "CORE/database_integrity.hbin";
+  };
+
+  std::vector<DbManifestEntry> manifests;
+  {
+    auto man_blks = database::HbinDatabaseReader::ReadAllBlocks(
+        conversational_root / "CORE" / "database_manifest.hbin");
+    if (man_blks.ok()) {
+      for (const auto& blk : man_blks.value) {
+        auto dec = HbinDatabaseCodec::DecodeManifestEntry(blk);
+        if (dec.ok() && !is_rebuilt_rel(dec.value.relative_path)) {
+          manifests.push_back(std::move(dec.value));
+        }
+      }
+    }
+  }
+
+  std::vector<DbIntegrityEntry> integrities;
+  {
+    auto int_blks = database::HbinDatabaseReader::ReadAllBlocks(
+        conversational_root / "CORE" / "database_integrity.hbin");
+    if (!int_blks.ok()) {
+      restore_backup();
+      return core::Result<GrammarValidationReport>::Error(int_blks.status.code,
+                                                          int_blks.status.message);
+    }
+    for (const auto& blk : int_blks.value) {
+      auto dec = HbinDatabaseCodec::DecodeIntegrityEntry(blk);
+      if (dec.ok() && !is_rebuilt_rel(dec.value.relative_path)) {
+        integrities.push_back(std::move(dec.value));
+      }
+    }
+  }
+
+  for (const auto& entry :
+       std::filesystem::directory_iterator(conversational_root / "GRAMMAR", ec)) {
+    if (entry.path().extension() == ".hbin") std::filesystem::remove(entry.path(), ec);
+  }
+  if (rebuild_sentence) {
+    for (const auto& entry :
+         std::filesystem::directory_iterator(conversational_root / "SENTENCE", ec)) {
+      if (entry.path().extension() == ".hbin") std::filesystem::remove(entry.path(), ec);
+    }
+  }
+
+  std::vector<WrittenFileMeta> grammar_queue;
+  AppendGrammarFileQueue(combined_rules, grammar_queue);
+  if (rebuild_sentence) {
+    AppendSentencePatternFileQueue(combined_patterns, grammar_queue);
+  }
+
+  std::vector<DbIndexEntry> all_indices = std::move(preserved_indices);
+  std::uint32_t files_written_tmp = 0;
+  for (const auto& wf : grammar_queue) {
+    if (auto st = ComputeIntegrityAndWrite(conversational_root, wf, manifests, integrities,
+                                           all_indices, files_written_tmp);
+        !st.ok()) {
+      restore_backup();
+      return core::Result<GrammarValidationReport>::Error(st.code, st.message);
+    }
+  }
+
+  auto write_idx_file = [&](const std::string& rel, auto pred) -> core::Status {
+    WrittenFileMeta im{rel, "INDEX", DbFileType::DbIndex, {}, {}};
+    for (const auto& ie : all_indices) {
+      if (pred(ie)) {
+        auto enc = HbinDatabaseCodec::EncodeIndexEntry(ie);
+        if (enc.ok()) im.blocks.push_back(std::move(enc.value));
+      }
+    }
+    return ComputeIntegrityAndWrite(conversational_root, im, manifests, integrities,
+                                    all_indices, files_written_tmp);
+  };
+  if (auto st = write_idx_file("INDEX/global_word_index.hbin", [](const auto&) { return true; });
+      !st.ok()) {
+    restore_backup();
+    return core::Result<GrammarValidationReport>::Error(st.code, st.message);
+  }
+  if (auto st = write_idx_file("INDEX/grammar_index.hbin",
+                               [](const auto& e) { return e.domain == "GRAMMAR"; });
+      !st.ok()) {
+    restore_backup();
+    return core::Result<GrammarValidationReport>::Error(st.code, st.message);
+  }
+  std::uint32_t lookup_keys = 0;
+  auto lookup_meta = BuildGrammarLookupIndexMeta(combined_rules, combined_patterns, lookup_keys);
+  if (!lookup_meta.ok() ||
+      !ComputeIntegrityAndWrite(conversational_root, lookup_meta.value, manifests, integrities,
+                                all_indices, files_written_tmp)
+           .ok()) {
+    restore_backup();
+    return core::Result<GrammarValidationReport>::Error(
+        core::ErrorCode::IoError, "Failed writing grammar_lookup_index.hbin");
+  }
+
+  database::DbVersionInfo vinfo{};
+  vinfo.db_id = "FRIDAY-CONVERSATIONAL-DB";
+  vinfo.db_version = "1.0.0";
+  vinfo.db_version_packed = (1U << 16U);
+  vinfo.hbin_schema_major = hbin::kSchemaMajor;
+  vinfo.hbin_schema_minor = hbin::kSchemaMinor;
+  vinfo.total_files = static_cast<std::uint32_t>(integrities.size() + 1U);
+  vinfo.total_records = static_cast<std::uint32_t>(all_indices.size());
+  vinfo.created_date = "2026-12-12";
+  auto vb = HbinDatabaseCodec::EncodeVersionInfo(vinfo);
+
+  for (const auto& [rel, dom, ft] : std::vector<std::tuple<std::string, std::string, DbFileType>>{
+           {"SYSTEM/schema_version.hbin", "SYSTEM", DbFileType::DbSystem},
+           {"SYSTEM/migration_registry.hbin", "SYSTEM", DbFileType::DbSystem},
+           {"SYSTEM/database_health.hbin", "SYSTEM", DbFileType::DbSystem},
+           {"CORE/database_version.hbin", "CORE", DbFileType::DbCore}}) {
+    WrittenFileMeta wm{rel, dom, ft, {}, {}};
+    if (vb.ok()) wm.blocks.push_back(vb.value);
+    if (auto st = ComputeIntegrityAndWrite(conversational_root, wm, manifests, integrities,
+                                           all_indices, files_written_tmp);
+        !st.ok()) {
+      restore_backup();
+      return core::Result<GrammarValidationReport>::Error(st.code, st.message);
+    }
+  }
+
+  for (const auto& [rel, dom] : std::vector<std::pair<std::string, std::string>>{
+           {"CORE/database_schema.hbin", "CORE"},
+           {"CORE/database_manifest.hbin", "CORE"}}) {
+    WrittenFileMeta wm{rel, dom, DbFileType::DbCore, {}, {}};
+    for (const auto& m : manifests) {
+      auto mb = HbinDatabaseCodec::EncodeManifestEntry(m);
+      if (mb.ok()) wm.blocks.push_back(std::move(mb.value));
+    }
+    if (auto st = ComputeIntegrityAndWrite(conversational_root, wm, manifests, integrities,
+                                           all_indices, files_written_tmp);
+        !st.ok()) {
+      restore_backup();
+      return core::Result<GrammarValidationReport>::Error(st.code, st.message);
+    }
+  }
+
+  {
+    WrittenFileMeta sr{"SYSTEM/integrity_registry.hbin", "SYSTEM", DbFileType::DbSystem, {}, {}};
+    for (const auto& ie : integrities) {
+      auto ib = HbinDatabaseCodec::EncodeIntegrityEntry(ie);
+      if (ib.ok()) sr.blocks.push_back(std::move(ib.value));
+    }
+    if (auto st = ComputeIntegrityAndWrite(conversational_root, sr, manifests, integrities,
+                                           all_indices, files_written_tmp);
+        !st.ok()) {
+      restore_backup();
+      return core::Result<GrammarValidationReport>::Error(st.code, st.message);
+    }
+
+    WrittenFileMeta ci{"CORE/database_integrity.hbin", "CORE", DbFileType::DbCore, {}, {}};
+    for (const auto& ie : integrities) {
+      auto ib = HbinDatabaseCodec::EncodeIntegrityEntry(ie);
+      if (ib.ok()) ci.blocks.push_back(std::move(ib.value));
+    }
+    if (auto st = ComputeIntegrityAndWrite(conversational_root, ci, manifests, integrities,
+                                           all_indices, files_written_tmp);
+        !st.ok()) {
+      restore_backup();
+      return core::Result<GrammarValidationReport>::Error(st.code, st.message);
+    }
+  }
+
+  (void)tx.Commit(tx_id);
+  const std::size_t added_rules =
+      combined_rules.size() > existing_rule_count ? combined_rules.size() - existing_rule_count : 0U;
+  const std::size_t added_pats =
+      combined_patterns.size() > existing_pat_count ? combined_patterns.size() - existing_pat_count : 0U;
+  batch_report.accepted = static_cast<std::uint32_t>(added_rules + added_pats);
+  return core::Result<GrammarValidationReport>::Ok(std::move(batch_report));
+}
+
+core::Result<GrammarValidationReport> DatasetPipeline::ImportGrammarBatch(
+    const std::filesystem::path& jsonl_path,
+    const std::filesystem::path& source_root,
+    const std::filesystem::path& conversational_root,
+    const std::string& tx_id) {
+  auto parsed = DatasetImporter::ImportGrammarJsonlFile(jsonl_path);
+  if (!parsed.ok()) {
+    return core::Result<GrammarValidationReport>::Error(
+        parsed.status.code, parsed.status.message);
+  }
+  return IncrementalImportGrammar(source_root, conversational_root, parsed.value, {}, tx_id);
 }
 
 }  // namespace friday::dataset_pipeline

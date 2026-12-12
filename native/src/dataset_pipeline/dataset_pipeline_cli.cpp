@@ -33,6 +33,12 @@ int main(int argc, char** argv) {
             << " total=" << (r.morphology_english + r.morphology_hindi + r.morphology_hinglish)
             << " irregulars=" << r.morphology_irregulars
             << " lookup_keys=" << r.morphology_lookup_keys << "\n"
+            << "  grammar_breakdown: en=" << r.grammar_english
+            << " hi=" << r.grammar_hindi
+            << " hinglish=" << r.grammar_hinglish
+            << " total=" << (r.grammar_english + r.grammar_hindi + r.grammar_hinglish)
+            << " sentence_patterns=" << r.sentence_patterns_total
+            << " lookup_keys=" << r.grammar_lookup_keys << "\n"
             << "  train/val/test=" << r.train_samples << "/" << r.validation_samples << "/"
             << r.test_samples << " (leakage=" << r.leakage_conflicts_detected << ")\n"
             << "  hbin_files_written=" << r.hbin_files_written << "\n"
@@ -47,6 +53,10 @@ int main(int argc, char** argv) {
     std::cout << "  [REJECTED MORPH] id=" << rej.morph_id << " base=" << rej.base_form
               << " infl=" << rej.inflected_form << " lang=" << rej.language
               << " reason=" << rej.reason << "\n";
+  }
+  for (const auto& rej : r.rejected_grammar_details) {
+    std::cout << "  [REJECTED GRAMMAR] id=" << rej.record_id << " item=" << rej.title_or_template
+              << " lang=" << rej.language << " reason=" << rej.reason << "\n";
   }
 
   // Verify the generated database immediately via DatabaseManager
